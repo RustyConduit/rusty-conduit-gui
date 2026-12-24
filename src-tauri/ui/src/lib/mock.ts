@@ -358,8 +358,8 @@ function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapsh
     config_generation: generation,
     override_profile: running ? state.override_profile : null,
     restart_required: running ? state.restart_required : false,
-    profile_counters: running ? { corp: { active: 1, bytes_in: 20_480, bytes_out: 4_096, hits: 7 } } : {},
-    rule_counters: running ? { intranet: { active: 1, bytes_in: 20_480, bytes_out: 4_096, hits: 7 } } : {},
+    profile_counters: running ? { corp: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
+    rule_counters: running ? { intranet: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
     referenced_tunnels: tunnelIdsOf(p),
   };
 }
@@ -468,8 +468,8 @@ function mockAccessRecords(): AccessRecordView[] {
     upstream: "http://192.0.2.80:8080",
     status: i % 2 === 0 ? "200" : "succeeded",
     mitm: false,
-    bytes_in: 4096 * (i + 1),
-    bytes_out: 1024 * (i + 1),
+    bytes_in: 1024 * (i + 1),
+    bytes_out: 4096 * (i + 1),
     duration_ms: 120 * (i + 1),
   }));
 }

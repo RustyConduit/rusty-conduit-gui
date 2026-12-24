@@ -354,7 +354,10 @@ class AppStore {
     this.#pollTimer = null;
   }
 
-  /** Reloads everything from the backend. Returns whether the load succeeded. */
+  /**
+   * Reloads everything from the backend. Returns whether the load succeeded. Always loads every
+   * list: a saved Tunnel or Proxy also changes what the keys, CAs, and host-key pins show.
+   */
   async refresh(): Promise<boolean> {
     this.#snapshotsInFlight += 1;
     try {
@@ -775,36 +778,12 @@ class AppStore {
     this.#applyTunnelEvent(event);
   }
 
-  /** Reloads only the v2 lists. */
-  async refreshV2(): Promise<boolean> {
-    this.#snapshotsInFlight += 1;
-    try {
-      const revision = (await api.getRuntimeSnapshots()).config_revision;
-      const [proxies, tunnels, library] = await Promise.all([
-        api.listProxies(),
-        api.listTunnels(),
-        api.listProfileLibrary(),
-      ]);
-      this.proxies = proxies;
-      this.tunnels = tunnels;
-      this.profileLibrary = library;
-      this.#reconcileV2Selection();
-      this.#configRevision = revision;
-      return true;
-    } catch (error) {
-      this.notice = errorMessage(error);
-      return false;
-    } finally {
-      this.#finishSnapshot();
-    }
-  }
-
   /**
-   * After a `.bak` or `config.toml` import: reloads the v2 lists and opens what was imported,
+   * After a `.bak` or `config.toml` import: reloads the lists and opens what was imported,
    * the Proxy first, else the Tunnel.
    */
   async openImported(proxy: Proxy | null, tunnel: Tunnel | null = null): Promise<void> {
-    await this.refreshV2();
+    await this.refresh();
     if (proxy) {
       // An import into an existing Proxy replaces it, so any unsaved edits to it are stale.
       if (proxy.id in this.proxyDrafts) {
@@ -819,7 +798,7 @@ class AppStore {
 
   /**
    * Applies what an External TOML link, unlink, or reload saved: the Proxy's draft is dropped,
-   * since the file (or the switch back) replaced it, and the v2 lists are reloaded.
+   * since the file (or the switch back) replaced it, and the lists are reloaded.
    */
   async applyProxySourceChange(result: ProxySaveResult): Promise<void> {
     const id = result.profile.id;
@@ -835,7 +814,7 @@ class AppStore {
     };
     const viewed: ProxyView = { profile: result.profile, snapshot: result.snapshot };
     this.proxies = this.proxies.map((p) => (p.profile.id === id ? viewed : p));
-    await this.refreshV2();
+    await this.refresh();
   }
 
   selectProxy(id: ProxyId): void {
@@ -987,7 +966,7 @@ class AppStore {
         await api.restartProxy(savedId);
         this.proxySaveNote = null;
       }
-      await this.refreshV2();
+      await this.refresh();
       await this.#deleteOrphanedSecrets();
     } catch (error) {
       this.notice = errorMessage(error);
@@ -1011,7 +990,7 @@ class AppStore {
       if (restart) {
         await api.restartTunnel(saved.id);
       }
-      await this.refreshV2();
+      await this.refresh();
       await this.#deleteOrphanedSecrets();
     } catch (error) {
       this.notice = errorMessage(error);
@@ -1023,7 +1002,7 @@ class AppStore {
   async duplicateProxy(id: ProxyId): Promise<void> {
     try {
       const copy = await api.duplicateProxy(id);
-      await this.refreshV2();
+      await this.refresh();
       this.selectProxy(copy.profile.id);
     } catch (error) {
       this.notice = errorMessage(error);
@@ -1033,7 +1012,7 @@ class AppStore {
   async duplicateTunnel(id: TunnelId): Promise<void> {
     try {
       const copy = await api.duplicateTunnel(id);
-      await this.refreshV2();
+      await this.refresh();
       this.selectTunnel(copy.id);
     } catch (error) {
       this.notice = errorMessage(error);
@@ -1052,7 +1031,7 @@ class AppStore {
         this.#orphanedSecrets.add(ref),
       );
       if (this.proxySaveNote?.proxyId === id) this.proxySaveNote = null;
-      await this.refreshV2();
+      await this.refresh();
       await this.#deleteOrphanedSecrets();
     } catch (error) {
       this.notice = errorMessage(error);
@@ -1080,7 +1059,7 @@ class AppStore {
       [...tunnel.profile.hops, ...(draft?.hops ?? [])]
         .flatMap((hop) => authRefs(hop.host.auth))
         .forEach((ref) => this.#orphanedSecrets.add(ref));
-      await this.refreshV2();
+      await this.refresh();
       await this.#deleteOrphanedSecrets();
       return null;
     } catch (error) {
@@ -1097,7 +1076,7 @@ class AppStore {
       await api.upsertProxy({ ...proxy.profile, enabled });
       const draft = this.proxyDrafts[id];
       if (draft) this.proxyDrafts = { ...this.proxyDrafts, [id]: { ...draft, enabled } };
-      await this.refreshV2();
+      await this.refresh();
     } catch (error) {
       this.notice = errorMessage(error);
     }
@@ -1110,7 +1089,7 @@ class AppStore {
       await api.upsertTunnel({ ...tunnel.profile, enabled });
       const draft = this.tunnelDrafts[id];
       if (draft) this.tunnelDrafts = { ...this.tunnelDrafts, [id]: { ...draft, enabled } };
-      await this.refreshV2();
+      await this.refresh();
     } catch (error) {
       this.notice = errorMessage(error);
     }
@@ -1129,7 +1108,7 @@ class AppStore {
       await api.reorderProxies(ids);
     } catch (error) {
       this.notice = errorMessage(error);
-      await this.refreshV2();
+      await this.refresh();
     }
   }
 
@@ -1146,14 +1125,14 @@ class AppStore {
       await api.reorderTunnels(ids);
     } catch (error) {
       this.notice = errorMessage(error);
-      await this.refreshV2();
+      await this.refresh();
     }
   }
 
   async #runV2(action: () => Promise<unknown>): Promise<void> {
     try {
       await action();
-      await this.refreshV2();
+      await this.refresh();
     } catch (error) {
       this.notice = errorMessage(error);
     }

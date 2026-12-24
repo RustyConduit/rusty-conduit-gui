@@ -51,7 +51,7 @@
 
 <script lang="ts">
   import { tick } from "svelte";
-  import { formatBytes } from "../format";
+  import { clientTraffic } from "../format";
   import { formatTargetLabel } from "../routingRows";
   import { NEW_SESSION_ID, store, type ProxyQuickAction } from "../stores.svelte";
   import type { GlobalFilterConfig, Proxy, ProxyTrafficSnapshot } from "../types";
@@ -127,6 +127,8 @@
       { active: 0, bytes_in: 0, bytes_out: 0, hits: 0 },
     ),
   );
+
+  const traffic = $derived(clientTraffic(totals));
 
   let activeTab = $state(store.selectedProxyId === NEW_SESSION_ID ? ROUTING_TAB : store.lastProxyTab);
   let tabButtons = $state<HTMLButtonElement[]>([]);
@@ -241,8 +243,8 @@
     <dl class="stats" aria-label="Live counters">
       <div><dt>Active</dt><dd>{totals.active}</dd></div>
       <div><dt>Hits</dt><dd>{totals.hits}</dd></div>
-      <div><dt>In</dt><dd>{formatBytes(totals.bytes_in)}</dd></div>
-      <div><dt>Out</dt><dd>{formatBytes(totals.bytes_out)}</dd></div>
+      <div><dt>In</dt><dd>{traffic.down}</dd></div>
+      <div><dt>Out</dt><dd>{traffic.up}</dd></div>
     </dl>
 
     <div class="header-actions">
@@ -301,7 +303,7 @@
           {#each profileCounters as [name, counter] (name)}
             <li>
               <strong>{formatTargetLabel(name, tunnels, proxy.profiles)}</strong>
-              <span class="muted">{counter.active} active · {counter.hits} hits · ↓{formatBytes(counter.bytes_in)} ↑{formatBytes(counter.bytes_out)}</span>
+              <span class="muted">{counter.active} active · {counter.hits} hits · ↓{clientTraffic(counter).down} ↑{clientTraffic(counter).up}</span>
             </li>
           {/each}
         </ul>

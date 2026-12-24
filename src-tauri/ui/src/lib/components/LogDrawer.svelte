@@ -3,7 +3,7 @@
   import { api, errorMessage } from "../api";
   import {
     appendBounded,
-    formatBytes,
+    clientTraffic,
     formatDateTime,
     logLevel,
     passesLevel,
@@ -139,9 +139,13 @@
     return "info";
   };
 
-  const accessText = (r: AccessRecordView) =>
-    `${r.kind.toUpperCase()} ${r.method} ${r.target} ${r.status} rule=${r.rule || "-"} profile=${r.profile || "-"} ` +
-    `via=${r.upstream} ${r.client}${r.mitm ? " mitm" : ""} ↓${formatBytes(r.bytes_in)} ↑${formatBytes(r.bytes_out)} ${r.duration_ms}ms`;
+  const accessText = (r: AccessRecordView) => {
+    const { down, up } = clientTraffic(r);
+    return (
+      `${r.kind.toUpperCase()} ${r.method} ${r.target} ${r.status} rule=${r.rule || "-"} profile=${r.profile || "-"} ` +
+      `via=${r.upstream} ${r.client}${r.mitm ? " mitm" : ""} ↓${down} ↑${up} ${r.duration_ms}ms`
+    );
+  };
 
   const allRows = $derived.by<Row[]>(() => {
     const text: Row[] = lines.map((line) => ({
