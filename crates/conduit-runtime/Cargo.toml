@@ -25,10 +25,12 @@ libc = "0.2"
 # OS wake listeners (see src/wake.rs). All pure Rust or thin OS bindings.
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+# Not zbus's `tokio` feature: Cargo would turn it on for the vault's keyring store too, whose
+# connection would then depend on whichever Tokio runtime first used it.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",

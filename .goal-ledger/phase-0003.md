@@ -1,6 +1,6 @@
 # phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 
-- Status: ongoing
+- Status: needs-human — reason: Verify fails at clippy with E0639 in two test files outside Scope: russh 0.67 made `server::Config` non-exhaustive, so crates/conduit-openssh/tests/openssh_loopback.rs:97 and src-tauri/tests/secret_leak_scan.rs:346 must set its fields one by one instead of using a struct literal. May the executor add both files to its changes? With only that change, the whole Verify chain exits 0 in a scratch copy
 - Owner: executor
 - Depends on: phase-0002
 - Goal: russh, notify, windows-sys, zbus, and the keyring stores are at their latest stable versions with unchanged behaviour.
@@ -28,10 +28,10 @@ Planner decisions after the escalation (2026-12-24). The rule behind them: nothi
 
 ## Sub-tasks
 1. [done] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
-2. [ongoing] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
-3. [todo] Update windows-sys to 0.101 in the root and in crates/conduit-runtime/Cargo.toml — done when: the Windows type check in Verify passes
-4. [todo] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both
-5. [todo] Add tests in crates/conduit-ssh or crates/conduit-runtime, in the style of the existing loopback tests: (a) a re-key with the same host key keeps the Tunnel up, (b) a changed host key on re-key is refused, if the test server can do that, otherwise a unit test that calls check_server_key_rekey directly, (c) through a two-hop chain, a channel whose reader is stalled does not stop another channel from transferring 8 MiB — done when: they pass, and (b) fails when check_server_key_rekey is made to accept everything
+2. [done] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
+3. [done] Update windows-sys to 0.101 in the root and in crates/conduit-runtime/Cargo.toml — done when: the Windows type check in Verify passes
+4. [done] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both
+5. [done] Add tests in crates/conduit-ssh or crates/conduit-runtime, in the style of the existing loopback tests: (a) a re-key with the same host key keeps the Tunnel up, (b) a changed host key on re-key is refused, if the test server can do that, otherwise a unit test that calls check_server_key_rekey directly, (c) through a two-hop chain, a channel whose reader is stalled does not stop another channel from transferring 8 MiB — done when: they pass, and (b) fails when check_server_key_rekey is made to accept everything
 
 ## Verify
 ```sh
@@ -49,6 +49,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - sub-task 2: read the russh 0.65.4 to 0.67.1 release notes and sources before changing the version; two entries match "Escalate when", so russh was not updated
 - tried both cross type checks early on the current tree; Linux cannot run on this Mac; escalated. Sub-tasks 3 and 4 not started; the keyring store sources were compared read-only
 - planner: answered the escalation, added sub-task 5 (tests), and returned the phase to todo for sub-tasks 2 to 5
+- sub-task 2: russh 0.67.1 with the decided features; client_config in chain.rs sets the algorithms and the channel limit; handler.rs checks re-keys; test servers adapted to the non-exhaustive server::Config
+- sub-task 2: RSA host-key names are added back in chain.rs, because russh stops offering them without key-rsa and the planner wants nothing offered today to go missing
+- sub-task 3: windows-sys 0.101 in both manifests; no source change needed
+- sub-task 4: zbus 6.8.0 and keyring store 2.0.0 (crypto-rust, rt-default); conduit-runtime uses zbus default-rt instead of tokio; wake.rs:153 adapted, as Builder::address no longer returns a Result
+- sub-task 5: tests/rekey.rs, one test in tests/upload_burst.rs, one unit test in src/handler.rs
+- edited crates/conduit-openssh/tests/openssh_loopback.rs by mistake, noticed it is outside Scope, and reverted it before any commit
+- escalated at Verify: two test files outside Scope do not compile with russh 0.67
 
 ## Evidence
 - (append-only: command → observed result)
@@ -65,3 +72,17 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - sub-task 4, compared only: store 1.0.1 (src/cred.rs:102) and 2.0.0 (src/cred.rs:138) both write and search `service`, `username`, and `target` only when set → the same. 2.0.0 adds a content type; `set_secret`, which keyring.rs:171 uses, keeps `application/octet-stream`. The feature `rt-async-io-crypto-rust` is gone: 2.0.0 has `rt-default` (on by default) and `rt-tokio`
 - `cargo check --locked --target x86_64-pc-windows-gnu -p conduit-openssh -p conduit-runtime -p conduit-vault` → exit 0, with notify 9 and today's russh, windows-sys and zbus
 - same with `--target x86_64-unknown-linux-gnu` → exit 101, ring v0.17.14 build script: `failed to find tool "x86_64-linux-gnu-gcc": No such file or directory`
+- sub-task 2, offered algorithms, read from the KEXINIT packet the app sends (temporary test, removed), 0.65.4 against 0.67.1: nothing missing and nothing new in kex, host key, cipher, MAC, or compression. Only the order changed: groups 18, 17, 16, 15 now come after group14-sha256
+- sub-task 2, kex now: mlkem768x25519-sha256, curve25519-sha256, curve25519-sha256@libssh.org, diffie-hellman-group-exchange-sha256, diffie-hellman-group14-sha256, then group18, 17, 16, 15-sha512 (plus ext-info-c and kex-strict-c-v00@openssh.com)
+- sub-task 2, host key now: ssh-ed25519, ecdsa-sha2-nistp256/384/521, rsa-sha2-512, rsa-sha2-256, ssh-rsa. Cipher: chacha20-poly1305, aes256-gcm, aes256/192/128-ctr. MAC: hmac-sha2-512/256 with and without etm. Compression: none
+- sub-task 2, against macOS sshd on loopback (temporary test, removed), same result before and after: ed25519 and ecdsa host keys, group16, group18, group14, group exchange, aes256-ctr, and aes256-gcm all complete the key exchange; an RSA-only server fails both times with "Wrong server signature"
+- sub-task 2: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime --locked` → exit 0, no failures
+- sub-task 3: `cargo check --locked --target x86_64-pc-windows-gnu -p conduit-openssh -p conduit-runtime -p conduit-vault` → exit 0
+- sub-task 4, attributes: store 1.0.1 src/cred.rs:104-107 and 2.0.0 src/cred.rs:140-143 are the same: `result.insert("service", self.service.as_str()); result.insert("username", self.user.as_str());` and `result.insert("target", target.as_str());` only when a target is set
+- sub-task 4, runtime: zbus 6.8.0 src/runtime/mod.rs:80 picks Tokio when its `tokio` feature is on and a Tokio runtime is current, else zruntime, which has a helper thread. `cargo tree -e features -i zbus@6.8.0` for Linux → no `tokio` feature left. Read from source; not run against a real Secret Service
+- sub-task 4, Linux: type check of conduit-openssh, conduit-runtime, conduit-vault for x86_64-unknown-linux-gnu → exit 0, using the system clang and stub libc headers in a scratch folder for ring's C code. It found the wake.rs error, now fixed
+- sub-task 5: `cargo test -p conduit-ssh --locked` → rekey_with_the_same_host_key_keeps_the_chain_up, rekey_is_refused_once_the_host_key_is_not_the_pinned_one, rekey_accepts_only_the_pinned_and_unchanged_key, stalled_reader_does_not_stop_another_channel_over_two_hops all ok; the three loopback tests passed 5 more times
+- sub-task 5 (b): with check_server_key_rekey made to accept everything → rekey_is_refused_once_the_host_key_is_not_the_pinned_one FAILED, "the re-key must end the session"; change reverted
+- sub-task 5 (b), limits: russh's server cannot swap its host key and RekeyServerKey cannot be built outside russh, so the loopback test moves the pin instead, and the unit test calls enforce_rekey, which check_server_key_rekey only wraps
+- Verify → fails at its first link, clippy: E0639 at src-tauri/tests/secret_leak_scan.rs:346 and crates/conduit-openssh/tests/openssh_loopback.rs:97, no other error
+- Verify in a scratch copy with only those two files adapted → exit 0

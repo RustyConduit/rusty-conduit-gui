@@ -150,7 +150,7 @@ mod linux {
         on_wake: WakeCallback,
     ) -> zbus::Result<()> {
         let connection = match address {
-            Some(address) => zbus::connection::Builder::address(address.as_str())?.build().await?,
+            Some(address) => zbus::connection::Builder::address(address.as_str()).build().await?,
             None => zbus::Connection::system().await?,
         };
         let proxy = zbus::Proxy::new(&connection, DEST, PATH, INTERFACE).await?;

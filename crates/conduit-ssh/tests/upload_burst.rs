@@ -1,4 +1,4 @@
-//! Bursty parallel uploads through a multi-hop chain must not stall the tunnel.
+//! Bursty parallel uploads, or a reader that stopped, must not stall a multi-hop chain.
 
 // Each test binary uses only part of the shared harness.
 #[allow(dead_code)]
@@ -250,4 +250,38 @@ async fn repeated_bursts_release_every_task() {
         left < baseline,
         "{left} tasks alive after disconnect, baseline {baseline}"
     );
+}
+
+/// A channel nobody reads from fills its own window only: another channel keeps transferring.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_reader_does_not_stop_another_channel_over_two_hops() {
+    const WANTED: usize = 8 * 1024 * 1024;
+    let (chain, _nodes) = connect(2, None).await;
+    let origin = spawn_origin(payload(4 * WANTED)).await;
+    let request = b"GET / HTTP/1.1\r\nHost: origin\r\n\r\n";
+
+    let mut stalled = chain
+        .open_direct_tcpip("127.0.0.1", origin)
+        .await
+        .unwrap()
+        .into_stream();
+    stalled.write_all(request).await.unwrap();
+    // The answer is on its way. Give it time to fill everything it can, and never read the rest.
+    stalled.read_u8().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut active = chain
+        .open_direct_tcpip("127.0.0.1", origin)
+        .await
+        .unwrap()
+        .into_stream();
+    active.write_all(request).await.unwrap();
+    let mut received = vec![0u8; WANTED];
+    tokio::time::timeout(Duration::from_secs(30), active.read_exact(&mut received))
+        .await
+        .expect("the stalled channel blocked another one")
+        .unwrap();
+    let body = received.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert!(received[body..] == payload(WANTED - body)[..], "bytes differ");
+    drop(stalled);
 }
