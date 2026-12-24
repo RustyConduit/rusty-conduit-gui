@@ -13,8 +13,6 @@
 
 use std::fmt;
 
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -25,7 +23,7 @@ use thiserror::Error;
 use pkcs8::DecodePrivateKey;
 
 use crate::crypto::{
-    decrypt_record, derive_master_key, encrypt_record, Dek, Argon2Params,
+    decrypt_record, derive_master_key, encrypt_record, fill_random, Dek, Argon2Params,
     DEK_BYTES, SALT_BYTES,
 };
 use crate::VaultError;
@@ -135,7 +133,7 @@ pub fn generate_key(algo: KeyGenAlgorithm) -> Result<(PrivateKey, KeyInfo), Vaul
             use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
 
             let mut seed = Zeroizing::new([0u8; 32]);
-            OsRng.fill_bytes(&mut seed[..]);
+            fill_random(&mut seed[..]);
             let keypair = Ed25519Keypair::from_seed(&seed);
             PrivateKey::new(KeypairData::Ed25519(keypair), "").map_err(|e| KeyError::Crypto {
                 reason: format!("failed to build Ed25519 keypair: {e}"),
@@ -146,7 +144,7 @@ pub fn generate_key(algo: KeyGenAlgorithm) -> Result<(PrivateKey, KeyInfo), Vaul
             use russh::keys::ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey, KeypairData};
 
             let mut bytes = [0u8; 32];
-            OsRng.fill_bytes(&mut bytes);
+            fill_random(&mut bytes);
             let sk = p256::SecretKey::from_slice(&bytes).map_err(|_| KeyError::Crypto {
                 reason: "generated an invalid P-256 scalar".into(),
             })?;
@@ -397,11 +395,11 @@ pub fn export_backup(
     })?;
 
     let mut salt = [0u8; SALT_BYTES];
-    OsRng.fill_bytes(&mut salt);
+    fill_random(&mut salt);
 
     let master_key = derive_master_key(passphrase, &params, &salt)?;
     let mut backup_key = Zeroizing::new([0u8; DEK_BYTES]);
-    OsRng.fill_bytes(&mut backup_key[..]);
+    fill_random(&mut backup_key[..]);
     let dek = Dek::from_bytes(&backup_key[..])?;
 
     let wrapped_key = crate::crypto::wrap_dek_with_key(&dek, &*master_key);
@@ -549,7 +547,7 @@ mod tests {
     #[test]
     fn import_sec1_ecdsa_matches_openssh_fingerprint() {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        fill_random(&mut bytes);
         let sk = p256::SecretKey::from_slice(&bytes).unwrap();
         let pem = sk.to_sec1_pem(pkcs8::LineEnding::LF).unwrap();
 
@@ -565,7 +563,7 @@ mod tests {
     fn import_pkcs8_ecdsa_matches_openssh_fingerprint() {
         use pkcs8::EncodePrivateKey;
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        fill_random(&mut bytes);
         let sk = p256::SecretKey::from_slice(&bytes).unwrap();
         let pem = sk.to_pkcs8_pem(pkcs8::LineEnding::LF).unwrap();
 

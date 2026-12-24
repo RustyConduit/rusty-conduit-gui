@@ -6,7 +6,7 @@
 - Done when: the Full verification command exits 0, pull request CI is green on Linux, macOS, and Windows without Node.js 20 warnings, and crates/conduit-vault/tests/format_compat.rs passes with its v1.1.3 fixtures unchanged.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0003
+- Last completed phase: phase-0004
 
 ## Execution
 - Execution mode: delegated
@@ -27,15 +27,15 @@
 - [done] phase-0001 — Lock the vault and backup file formats
 - [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 - [done] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
-- [ongoing] phase-0004 — Update the vault's encryption libraries
+- [done] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0004 in progress (planner)
-- Next role: planner
-- Next action: finish phase-0004
-- Last verified evidence: phase-0003: 677 workspace tests pass; keyring entries readable across store versions
+- Current position: phase-0005 delegated
+- Next role: executor
+- Next action: execute phase-0005
+- Last verified evidence: phase-0004: 677 tests pass; vault files open in both directions between v1.1.3 and this branch
 - Blockers: none
 
 ## Review
@@ -60,3 +60,4 @@
 - to be named to the user: RSA user keys do not work in the russh engine today (its rsa feature is off), found by reading the code
 - phase-0003 escalated at Verify: sub-tasks 1 to 5 done, two test files outside Scope need a compile fix for russh 0.67
 - planner closed phase-0003 and started phase-0004
+- planner completed phase-0004; delegated phase-0005

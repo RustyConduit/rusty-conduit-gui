@@ -14,8 +14,6 @@ use std::fmt;
 use argon2::{Algorithm, Argon2, Block, Version};
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use secrecy::{ExposeSecret, SecretBox};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -47,6 +45,20 @@ pub const MAX_ARGON_PARALLELISM: u8 = 16;
 /// record AAD and the DEK-wrapping AAD can never drift.
 const DEK_WRAP_AAD: &[u8] = b"conduit-vault::dek-wrap::v1";
 
+// The cipher keeps its own copy of the key. Without the `zeroize` feature of chacha20poly1305 that
+// copy would stay in memory, and this would not compile.
+const _: () = {
+    const fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    wiped_on_drop::<XChaCha20Poly1305>()
+};
+
+/// Fill `bytes` from the operating system's CSPRNG, the only source of randomness in this crate.
+///
+/// Panics if the OS cannot supply random bytes: nothing may be encrypted without them.
+pub(crate) fn fill_random(bytes: &mut [u8]) {
+    getrandom::fill(bytes).expect("the operating system must supply random bytes");
+}
+
 /// A random 256-bit data encryption key. The raw bytes live inside a [`SecretBox`] and are
 /// zeroized on drop; [`Debug`] never reveals them.
 pub struct Dek(SecretBox<[u8; DEK_BYTES]>);
@@ -55,7 +67,7 @@ impl Dek {
     /// Generate a cryptographically random 256-bit DEK from the OS CSPRNG.
     pub fn random() -> Self {
         let mut bytes = [0u8; DEK_BYTES];
-        OsRng.fill_bytes(&mut bytes);
+        fill_random(&mut bytes);
         Dek(SecretBox::new(Box::new(bytes)))
     }
 
@@ -178,7 +190,7 @@ impl VaultHeader {
     /// Build a header for a fresh DEK, wrapping it under a master key derived from `password`.
     pub fn new(dek: &Dek, params: &Argon2Params, password: &[u8]) -> Self {
         let mut salt = [0u8; SALT_BYTES];
-        OsRng.fill_bytes(&mut salt);
+        fill_random(&mut salt);
         let wrapped_dek = wrap_dek(dek, params, password, &salt);
         VaultHeader {
             magic: VAULT_MAGIC,
@@ -333,8 +345,8 @@ pub fn wrap_dek_with_key(dek: &Dek, master_key: &[u8]) -> Vec<u8> {
     dek.with_key(|key_bytes| {
         let cipher = XChaCha20Poly1305::new_from_slice(master_key).expect("32-byte master key");
         let mut nonce = [0u8; NONCE_BYTES];
-        OsRng.fill_bytes(&mut nonce);
-        let nonce_ref = XNonce::from_slice(&nonce);
+        fill_random(&mut nonce);
+        let nonce_ref = &XNonce::from(nonce);
         let ct = cipher
             .encrypt(
                 nonce_ref,
@@ -361,7 +373,7 @@ pub fn unwrap_dek(wrapped: &[u8], master_key: &[u8]) -> Result<Dek, VaultError> 
         return Err(VaultError::UnlockFailed);
     }
     let (nonce_bytes, ct) = wrapped.split_at(NONCE_BYTES);
-    let nonce_ref = XNonce::from_slice(nonce_bytes);
+    let nonce_ref = &XNonce::try_from(nonce_bytes).map_err(|_| VaultError::UnlockFailed)?;
     let pt = cipher
         .decrypt(
             nonce_ref,
@@ -402,8 +414,8 @@ pub fn encrypt_record(
     dek.with_key(|key_bytes| {
         let cipher = XChaCha20Poly1305::new_from_slice(key_bytes).expect("32-byte DEK");
         let mut nonce = [0u8; NONCE_BYTES];
-        OsRng.fill_bytes(&mut nonce);
-        let nonce_ref = XNonce::from_slice(&nonce);
+        fill_random(&mut nonce);
+        let nonce_ref = &XNonce::from(nonce);
         let aad = build_record_aad(record_id, record_type, VAULT_VERSION);
         let ct = cipher
             .encrypt(
@@ -437,7 +449,7 @@ pub fn decrypt_record(
     let aad = build_record_aad(record_id, record_type, VAULT_VERSION);
     dek.with_key(|key_bytes| -> Result<Zeroizing<Vec<u8>>, VaultError> {
         let cipher = XChaCha20Poly1305::new_from_slice(key_bytes).expect("32-byte DEK");
-        let nonce_ref = XNonce::from_slice(nonce_bytes);
+        let nonce_ref = &XNonce::try_from(nonce_bytes).map_err(|_| VaultError::UnlockFailed)?;
         let pt = cipher
             .decrypt(
                 nonce_ref,
@@ -593,18 +605,17 @@ mod tests {
         ));
     }
 
-    /// Existing vaults were created through the PHC `hash_password` path. The direct derivation
-    /// must produce the same key from the same inputs, or those vaults would no longer unlock.
+    /// Existing vaults were created through argon2 0.5's PHC `hash_password` path. These keys were
+    /// computed with it (0.5.3, `Argon2Params::FAST`): any other result would lock users out.
     #[test]
     fn derive_master_key_matches_the_phc_derivation_existing_vaults_used() {
-        use argon2::password_hash::{PasswordHasher, SaltString};
-        for (password, salt) in [(&b"pw"[..], [7u8; SALT_BYTES]), (&b"hunter2 \xf0\x9f\x94\x91"[..], [0xA5; SALT_BYTES])] {
-            let params = Argon2Params::FAST;
-            let salt_b64 = SaltString::encode_b64(&salt).unwrap();
-            let phc = params.to_argon2().unwrap().hash_password(password, &salt_b64).unwrap();
-            let expected = phc.hash.unwrap();
-            let derived = derive_master_key(password, &params, &salt).unwrap();
-            assert_eq!(&derived[..], expected.as_bytes());
+        for (password, salt, expected) in [
+            (&b"pw"[..], [7u8; SALT_BYTES], "ed1660e877d9ffe19d070c231e9c6f12d02a08b4d3a3c0f6dd494dd1c741b372"),
+            (&b"hunter2 \xf0\x9f\x94\x91"[..], [0xA5; SALT_BYTES], "fd95e2864192e80eefb90e88f77599f31b1018f3e01c184f1d4f32dac3428183"),
+        ] {
+            let derived = derive_master_key(password, &Argon2Params::FAST, &salt).unwrap();
+            let hex: String = derived.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, expected);
         }
     }
 

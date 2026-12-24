@@ -31,9 +31,10 @@ tokio-util = { version = "0.7", features = ["rt"] }
 notify = "9"
 
 # conduit-vault: envelope encryption, key management, and keyring.
-chacha20poly1305 = { version = "0.10", features = ["alloc"] }
-argon2 = { version = "0.5" }
-rand = "0.8"
+# `zeroize` wipes key material after use. chacha20poly1305 did that without a feature until 0.11.
+chacha20poly1305 = { version = "0.11", features = ["alloc", "zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4"
 zeroize = { version = "1", features = ["derive"] }
 secrecy = "0.10"
 # russh::keys provides pure-Rust OpenSSH/PEM/PKCS#8 key parsing and Ed25519/ECDSA-P256 generation.
