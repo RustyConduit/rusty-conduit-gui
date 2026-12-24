@@ -1,6 +1,6 @@
 # phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0002
 - Goal: russh, notify, windows-sys, zbus, and the keyring stores are at their latest stable versions with unchanged behaviour.
@@ -28,7 +28,7 @@ Planner decisions after the escalation (2026-12-24). The rule behind them: nothi
 
 ## Sub-tasks
 1. [done] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
-2. [todo] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
+2. [ongoing] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
 3. [todo] Update windows-sys to 0.101 in the root and in crates/conduit-runtime/Cargo.toml — done when: the Windows type check in Verify passes
 4. [todo] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both
 5. [todo] Add tests in crates/conduit-ssh or crates/conduit-runtime, in the style of the existing loopback tests: (a) a re-key with the same host key keeps the Tunnel up, (b) a changed host key on re-key is refused, if the test server can do that, otherwise a unit test that calls check_server_key_rekey directly, (c) through a two-hop chain, a channel whose reader is stalled does not stop another channel from transferring 8 MiB — done when: they pass, and (b) fails when check_server_key_rekey is made to accept everything
