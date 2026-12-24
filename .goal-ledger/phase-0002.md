@@ -1,6 +1,6 @@
 # phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 
-- Status: needs-human — reason: `npm run check` fails with 105 Svelte deprecation warnings since svelte 5.62.0, and clippy fails on Tauri 2.13's deprecated `icon_as_template` (src-tauri/src/tray_tauri.rs:148); both fixes need source files outside Scope. Decide: (a) hold svelte at ~5.61.1 or migrate 24 .svelte files; (b) add tray_tauri.rs to Scope, and say switch to `icon_templated` or allow(deprecated); (c) add src-tauri/ui/dist to Scope, since Verify rebuilds it; (d) accept typescript 6.0.3 instead of 7.1.2
+- Status: todo
 - Owner: executor
 - Depends on: phase-0001
 - Goal: Everything that updates without a new major is current, on engine v0.8.1.
@@ -12,14 +12,21 @@ docs/RELEASING.md and the workspace check require every line that names the engi
 Tauri 2.13 moves a set of Linux libraries (gtk, webkit2gtk, wry, tao) together; that is expected in Cargo.lock.
 The @tauri-apps npm packages must match the Tauri crates' minor versions.
 
+Planner decisions after the escalation (2026-12-24):
+1. svelte is held at "~5.61.1". 5.62 deprecates syntax that 24 components use, and moving them is a separate UI change.
+2. src-tauri/src/tray_tauri.rs keeps `icon_as_template` with `#[allow(deprecated)]` on the smallest item, and a comment: the replacement changes how the icon is set, which needs a visual check.
+3. src-tauri/ui/dist is in Scope: rebuild it last and commit it.
+4. typescript stays on ~6.0: svelte-check supports 7 only through an experimental mapper.
+target-lexicon staying at 0.13.5 is accepted.
+
 ## Scope
-- In: Cargo.toml, Cargo.lock, crates/*/Cargo.toml, src-tauri/Cargo.toml, src-tauri/ui/package.json, src-tauri/ui/package-lock.json, README.md, DOX.md, docs/RELEASING.md, .github/workflows/ci.yml and release.yml (only the comment naming v0.8.0), and source files a base64 0.23 change forces
+- In: src-tauri/ui/dist/ (rebuilt and committed, as src-tauri/DOX.md asks), src-tauri/src/tray_tauri.rs (one attribute and its comment), crates/conduit-runtime/tests/e2e_tunnels.rs (one attribute and its comment), Cargo.toml, Cargo.lock, crates/*/Cargo.toml, src-tauri/Cargo.toml, src-tauri/ui/package.json, src-tauri/ui/package-lock.json, README.md, DOX.md, docs/RELEASING.md, .github/workflows/ci.yml and release.yml (only the comment naming v0.8.0), and source files a base64 0.23 change forces
 - Out: versions of russh, notify, windows-sys, zbus, keyring stores, argon2, chacha20poly1305, rand; the app version; crates/conduit-vault/tests/fixtures/
 
 ## Sub-tasks
 1. [done] Pin rusty-conduit-engine to v0.8.1 and update every line that names v0.8.0 as the pin — done when: `git grep -n 'v0\.8\.0' -- ':!.goal-ledger' ':!*lock*'` finds nothing that means the engine
 2. [done] Set base64 to 0.23 and run `cargo update` — done when: `cargo update --dry-run --verbose` lists only the crates this phase leaves out, and what they hold back
-3. [ongoing] In src-tauri/ui run `npm update`, move dev dependencies to their latest stable major where peers allow it, and keep the lock file in step — done when: `npm outdated` lists only packages Evidence explains
+3. [todo] In src-tauri/ui run `npm update`, move dev dependencies to their latest stable major where peers allow it, and keep the lock file in step — done when: `npm outdated` lists only packages Evidence explains
 4. [todo] Handle deprecation warnings: rustls marks `rustls::crypto::ring::default_provider` as deprecated since 0.23.48. If this repo calls it, use `#[allow(deprecated)]` on the smallest item with the comment "`ring` is kept on purpose (pure-Rust crypto, no aws-lc)" — done when: clippy passes with -D warnings
 
 ## Verify
@@ -38,6 +45,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - sub-task 3: `npm update`, @tauri-apps/cli 2.13.1 (exact), typescript ~6.0; `npm run check` failed with TypeScript 7.1.2 (attempt 1) and with 6.0.3 (attempt 2, Svelte deprecation warnings); stopped
 - Verify's Rust commands run early as a diagnostic; sub-task 4 not started, no source file changed
 - escalated on sub-task 3; ui/dist is rebuilt in the worktree but not committed, because it is outside Scope
+- planner: answered the four questions and returned the phase to todo for sub-tasks 3 and 4
 
 ## Evidence
 - (append-only: command → observed result)
