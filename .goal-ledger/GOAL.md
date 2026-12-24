@@ -25,16 +25,16 @@
 
 ## Phases
 - [done] phase-0001 — Lock the vault and backup file formats
-- [todo] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
+- [ongoing] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 - [todo] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [todo] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0002 delegated again after the planner answered
+- Current position: phase-0002 executing
 - Next role: executor
-- Next action: execute phase-0002 from sub-task 3
+- Next action: finish phase-0002
 - Last verified evidence: format_compat passes on the baseline, 4 of 4
 - Blockers: none
 
