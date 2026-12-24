@@ -1,6 +1,6 @@
 # phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 
-- Status: needs-human — reason: three listed conditions apply. (1) russh 0.67.1 changelog: "`diffie-hellman-group15-sha512`, `group16-sha512`, `group17-sha512` and `group18-sha512` are removed from the default key exchange list", and 0.66.0 puts AES, ECDSA, DH, ML-KEM and key encryption behind crate features that our `default-features = false, features = ring` turns off: which features to enable, and re-add groups 15-18 through `Preferred` or accept the loss? (2) russh 0.67.1 host keys: "`client::Handler::check_server_key` now runs only for the first key exchange", later rekeys call `check_server_key_rekey`, whose default accepts only the unchanged key: accept the default, or also run our pin check there? (3) the Linux type check in Verify stops in ring's build script, `failed to find tool "x86_64-linux-gnu-gcc"`: install a cross compiler, or rely on pull request CI for Linux?
+- Status: todo
 - Owner: executor
 - Depends on: phase-0002
 - Goal: russh, notify, windows-sys, zbus, and the keyring stores are at their latest stable versions with unchanged behaviour.
@@ -13,19 +13,29 @@ russh carries users' SSH tunnels: host-key checking, accepted algorithms, and ke
 The Linux keyring store finds an entry by its Secret Service attributes. If version 2 uses other attributes, users would have to type their master password again.
 Windows and Linux code does not compile on this Mac by default. Type-check it with the cross targets, as in Verify; pull request CI runs the tests there.
 
+Planner decisions after the escalation (2026-12-24). The rule behind them: nothing gets looser, and no server, key, or Tunnel that works today stops working.
+1. russh features: `ring`, `cipher-aes-cbc`, `cipher-aes-ctr`, `cipher-aes-gcm`, `kex-dh`, `kex-ecdh`, `kex-mlkem`, `key-ecdsa`, `key-encryption`, `hash-sha1`. No `key-rsa`: RSA is off today.
+   Compare the algorithm lists russh offers before and after (kex, host key, cipher, MAC) and record them: nothing offered today may be missing.
+2. Add diffie-hellman-group15 to group18-sha512 back through `Preferred`, after every other method.
+3. `check_server_key_rekey` must both run our pin check and refuse a key that differs from the first one. Correct the comment on check_server_key.
+4. russh 0.67.1 limits channels to 1024 per connection by default, and every proxied connection is one channel. Set the limit in client_config so that it is what 0.65.4 allowed (no practical limit), with a comment.
+5. Keyring store 2: use the feature that keeps its own runtime (calls work from any thread, inside Tokio or not) and pure-Rust crypto, as the comment in conduit-vault/Cargo.toml requires. If no feature gives both, escalate.
+6. The Linux type check is dropped from Verify: this Mac has no cross compiler, and pull request CI runs clippy and all tests on Ubuntu.
+
 ## Scope
-- In: Cargo.toml, Cargo.lock, crates/*/Cargo.toml, src-tauri/Cargo.toml, crates/conduit-runtime/src/, crates/conduit-openssh/src/, crates/conduit-ssh/src/, crates/conduit-vault/src/keys.rs, crates/conduit-vault/src/keyring.rs, src-tauri/src/ (only call changes an update forces)
+- In: crates/conduit-ssh/tests/, crates/conduit-runtime/tests/, Cargo.toml, Cargo.lock, crates/*/Cargo.toml, src-tauri/Cargo.toml, crates/conduit-runtime/src/, crates/conduit-openssh/src/, crates/conduit-ssh/src/, crates/conduit-vault/src/keys.rs, crates/conduit-vault/src/keyring.rs, src-tauri/src/ (only call changes an update forces)
 - Out: crates/conduit-vault/src/crypto.rs, crates/conduit-vault/src/store.rs, crates/conduit-vault/tests/, versions of argon2, chacha20poly1305, rand, the UI
 
 ## Sub-tasks
 1. [done] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
-2. [ongoing] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
+2. [todo] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
 3. [todo] Update windows-sys to 0.101 in the root and in crates/conduit-runtime/Cargo.toml — done when: the Windows type check in Verify passes
-4. [todo] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both, and the Linux type check in Verify passes
+4. [todo] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both
+5. [todo] Add tests in crates/conduit-ssh or crates/conduit-runtime, in the style of the existing loopback tests: (a) a re-key with the same host key keeps the Tunnel up, (b) a changed host key on re-key is refused, if the test server can do that, otherwise a unit test that calls check_server_key_rekey directly, (c) through a two-hop chain, a channel whose reader is stalled does not stop another channel from transferring 8 MiB — done when: they pass, and (b) fails when check_server_key_rekey is made to accept everything
 
 ## Verify
 ```sh
-cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-gnu && cargo check --locked --target x86_64-pc-windows-gnu -p conduit-openssh -p conduit-runtime -p conduit-vault && cargo check --locked --target x86_64-unknown-linux-gnu -p conduit-openssh -p conduit-runtime -p conduit-vault && python3 scripts/check-pure-rust-crypto.py
+cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && rustup target add x86_64-pc-windows-gnu && cargo check --locked --target x86_64-pc-windows-gnu -p conduit-openssh -p conduit-runtime -p conduit-vault && python3 scripts/check-pure-rust-crypto.py
 ```
 
 ## Escalate when
@@ -38,6 +48,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - sub-task 1: notify 6 to 9.0.1 in Cargo.toml and Cargo.lock; no source change needed
 - sub-task 2: read the russh 0.65.4 to 0.67.1 release notes and sources before changing the version; two entries match "Escalate when", so russh was not updated
 - tried both cross type checks early on the current tree; Linux cannot run on this Mac; escalated. Sub-tasks 3 and 4 not started; the keyring store sources were compared read-only
+- planner: answered the escalation, added sub-task 5 (tests), and returned the phase to todo for sub-tasks 2 to 5
 
 ## Evidence
 - (append-only: command → observed result)
