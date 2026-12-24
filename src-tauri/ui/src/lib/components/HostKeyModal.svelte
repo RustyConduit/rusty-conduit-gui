@@ -34,7 +34,7 @@
         return;
       }
       await (approve ? api.approveTunnelHostKey(tunnelId, prompt.sha256) : api.rejectTunnelHostKey(tunnelId));
-      await store.refreshV2();
+      await store.refresh();
     } catch (failure) {
       error = errorMessage(failure);
     } finally {

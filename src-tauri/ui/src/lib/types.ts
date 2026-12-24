@@ -781,7 +781,9 @@ export type ProxyState =
 
 export interface ProxyTrafficSnapshot {
   active: number;
+  /** From clients to the Proxy: uploads. Show it with `clientTraffic`. */
   bytes_in: number;
+  /** From the Proxy to clients: downloads. */
   bytes_out: number;
   hits: number;
 }
@@ -837,7 +839,9 @@ export interface AccessRecordView {
   /** HTTP status code, or the SOCKS status label. */
   status: string;
   mitm: boolean;
+  /** From clients to the Proxy: uploads. Show it with `clientTraffic`. */
   bytes_in: number;
+  /** From the Proxy to clients: downloads. */
   bytes_out: number;
   duration_ms: number;
 }

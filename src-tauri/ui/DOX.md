@@ -14,6 +14,8 @@ Owns everything under `src-tauri/ui/`. Inherits all root and `../DOX.md` rules a
 - `src/lib/types.ts` field names match the serialized Rust structs; change both sides together. `src/lib/commands.ts` maps every IPC command to its result type, and `api.ts` takes result types only from it. The IPC tests write real responses to the git-ignored `src/lib/ipc-fixtures.*.generated.ts` when `CONDUIT_IPC_FIXTURES_DIR` is set, and `npm run check` checks each against its command's type.
 - `src/lib/api.ts` is the only IPC client. Secret arguments are write-only; no secret ever enters `src/lib/stores.svelte.ts` or other UI state, and secret inputs are cleared before any request is awaited.
 - Client-side rules (`src/lib/validate.ts`, `src/lib/password.ts`) mirror backend rules (`../src/controller/password.rs`, `../../crates/conduit-core`); keep them in sync.
+- After any change that saves config or host keys, `src/lib/stores.svelte.ts` reloads every list with `refresh()`, because key and CA usage and host-key pins depend on Tunnels and Proxies.
+- The engine counts Proxy traffic from the Proxy's side (`bytes_out` is a download). Show it only through `clientTraffic` in `src/lib/format.ts`. Tunnel stats already use the user's side.
 - Web links open only through `openExternal` in `src/lib/api.ts`, never by navigating the Manage Window. The desktop app allows only the URLs listed under `opener:allow-open-url` in `../capabilities/default.json`; add a new link's URL there.
 - Tests run with Node's built-in runner (`node --experimental-strip-types --test`); there is no `@types/node` (see `src/lib/node-test.d.ts`).
 

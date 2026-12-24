@@ -6,6 +6,7 @@ import {
   appendBounded,
   caExpiry,
   checkStatus,
+  clientTraffic,
   formatBytes,
   formatDateTime,
   formatUptime,
@@ -244,6 +245,12 @@ describe("checkStatus", () => {
       checkStatus(info({ supported: false, resolved_path: null, major: null, minor: null })),
       { tone: "alert", label: "Not found" },
     );
+  });
+});
+
+describe("clientTraffic", () => {
+  test("shows what the Proxy sent to clients as down, and what it got from them as up", () => {
+    assert.deepEqual(clientTraffic({ bytes_in: 114, bytes_out: 4300 }), { down: "4.2 KB", up: "114 B" });
   });
 });
 

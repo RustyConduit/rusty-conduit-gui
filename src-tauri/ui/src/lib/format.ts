@@ -75,6 +75,14 @@ export function formatBytes(bytes: number): string {
   return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
 }
 
+/**
+ * A Proxy's traffic as its user sees it. The engine counts from the Proxy's side: `bytes_in` is
+ * what clients sent to it, and `bytes_out` is what it sent back to them.
+ */
+export function clientTraffic(counter: { bytes_in: number; bytes_out: number }): { down: string; up: string } {
+  return { down: formatBytes(counter.bytes_out), up: formatBytes(counter.bytes_in) };
+}
+
 export function formatUptime(seconds: number): string {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
