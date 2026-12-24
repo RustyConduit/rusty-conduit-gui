@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the run it makes outdated, except on a release tag. Inside release.yml,
+# `github.workflow` is "Release", so the group name must differ from the one there.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 env:
   # Cargo.toml pulls rusty-conduit-engine by tag (v0.8.1); fetching it with the
   # git CLI is more reliable on CI runners than Cargo's built-in git client.
