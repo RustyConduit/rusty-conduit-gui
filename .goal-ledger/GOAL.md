@@ -1,65 +1,67 @@
-# GOAL — Sidebar and editor UX: start-mode pills, remembered tabs, reorderable lists
+# GOAL — Refresh dependencies, actions, and the Linux build base
 
 ## Goal
-- Goal ID: 20261201-sidebar-ux
-- Outcome: The Tunnel start-mode pill reads Linked, Manual, or Auto; switching between saved Proxies (or Tunnels) keeps the editor tab the user last chose for that kind; and the user can reorder saved Proxies and Tunnels in the sidebar (drag, Alt+↑/↓, or the right-click menu), with the order saved in `config.json` and followed by the tray.
-- Done when: Full verification exits 0, and a manual check in the running app confirms all three behaviours (listed in phase-0004 `## Verify`).
+- Goal ID: 20261224-dependency-refresh
+- Outcome: The app builds on current stable dependencies and engine v0.8.1, CI uses Node.js 26 LTS and current actions, Linux packages are built in an Ubuntu 22.04 container instead of the retiring ubuntu-22.04 runners, and vaults, key backups, and keyring entries from v1.1.3 keep working.
+- Done when: the Full verification command exits 0, pull request CI is green on Linux, macOS, and Windows without Node.js 20 warnings, and crates/conduit-vault/tests/format_compat.rs passes with its v1.1.3 fixtures unchanged.
 - Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0004
+- Last completed phase: phase-0006
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Code (Claude Fable 5), this session
-- Executor tier: via the herdr-subagent skill — opencode (configured default, the local 35B model) for phase-0001 and phase-0002; agy `--model gemini-4-neon-medium` for phase-0003 and phase-0004
-- Full verification: cd src-tauri/ui && npm run check && npm test && npm run build && cd ../.. && git diff --exit-code -- src-tauri/ui/dist && cargo clippy -p rusty-conduit-gui --all-targets -- -D warnings && cargo test -p rusty-conduit-gui
+- Planner tier: Claude Opus 5.6 (plans, runs phases 0001, 0004, and 0006, reviews, accepts for the user)
+- Executor tier: claude --model opus --effort medium via the herdr-subagent skill
+- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo test -p rusty-conduit-gui --test secret_leak_scan --locked && python3 scripts/check-pure-rust-crypto.py && python3 scripts/validate-release-config.py && (cd src-tauri/ui && npm ci && npm run check && npm test && npm run build && npm audit) && CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_ && (cd src-tauri/ui && npm run check)
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261201-sidebar-ux
-- Baseline commit: ad25580006fc223efb9457385846f36fab14a862
-- Starting upstream at start: origin/main@ad25580006fc223efb9457385846f36fab14a862
+- Work branch: goal/20261224-dependency-refresh
+- Baseline commit: 38953b1ac41a6372f7fa897f2cf77808f520f895
+- Starting upstream at start: origin/main@38953b1ac41a6372f7fa897f2cf77808f520f895
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Tunnel start-mode pill reads Linked, Manual, or Auto
-- [done] phase-0002 — Editors reopen on the tab last chosen for that kind
-- [done] phase-0003 — Backend: reorder_proxies and reorder_tunnels commands; tray follows saved order
-- [done] phase-0004 — Sidebar: reorder saved Proxies and Tunnels
+- [done] phase-0001 — Lock the vault and backup file formats
+- [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
+- [done] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
+- [done] phase-0004 — Update the vault's encryption libraries
+- [done] phase-0005 — Move CI to Node.js 26 LTS and current actions
+- [done] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
 - Current position: completed
 - Next role: planner
 - Next action: none
-- Last verified evidence: Full verification exited 0 (svelte-check 0/0, npm test 104 pass, build with dist unchanged, clippy -D warnings clean, cargo test -p rusty-conduit-gui 173+6 pass)
+- Last verified evidence: release dry run and pull request CI green at d667127
 - Blockers: none
 
 ## Review
-- Reviewed by: Claude Code (Claude Fable 5), planner
-- Verification result: pass — Full verification exited 0; manual in-app checks (phase-0004 ## Verify) not yet run, left to the user
-- Diff reviewed: ad25580006fc223efb9457385846f36fab14a862..HEAD, source read in full per phase (dist is generated and verified by rebuild); all changed paths inside phase scopes; 14 commits, all with Goal-ID
-- Findings: none blocking. Nit: after Escape cancels a drag, if the pointer is then released somewhere that produces no click, the next real click on a sidebar row is swallowed once (Sidebar.svelte endDrag/onRowClick)
+- Reviewed by: planner (Claude Opus 5.6), 2026-12-24
+- Verification result: each part of Full verification passed: workspace clippy, 677 tests on macOS and 689 on Linux, leak scan, crypto check, release config check, UI check, tests, and build; the IPC fixture check ran in pull request CI
+- Diff reviewed: 38953b1..HEAD by phase, read in full except lock files and the generated src-tauri/ui/dist
+- Findings: held back: svelte 5.61, typescript 6.0. Not tested by hand: the app window, the menu bar icon, and a Tunnel to a real server through the new build
 
 ## Log
-- created ledger with 4 phases
-- planner finding: sidebar order is the order of `AppConfig.proxies` / `AppConfig.tunnels` in `config.json` (`list_proxies` / `list_tunnels` return it unsorted). Reordering permutes those Vecs; no new field is needed.
-- planner finding (backend impact of order): Start All (`start_all_v2`) starts items in saved order, which only matters if two enabled items clash on a port (saving already flags conflicts); autostart sorts by name and is unaffected; runtime snapshots sort by name and are unaffected; TOML/backup export follows saved order. The tray currently sorts by name (`src-tauri/src/tray_bridge.rs:98`, `:120`).
-- planner decision: remembered tabs are per kind (one for Proxies, one for Tunnels), kept for the window session only, recorded only when the user picks a tab; a new unsaved item opens on the default tab.
-- user approved the goal (Gate A), the isolated branch (Gate B), and execution (Gate C) on 2026-12-01; user chose that the tray follows the saved sidebar order
-- Gate B: branch goal/20261201-sidebar-ux created from main at baseline ad25580006fc223efb9457385846f36fab14a862; previous completed ledger (20261127-airswitch-routing-ux) replaced, recoverable from Git history
-- delegated phase-0001 to opencode (default model) via herdr-subagent
-- phase-0001 done: sidebar renders Linked/Manual/Auto pill; editor header reads "Auto"; svelte-check 0/0, test 104 pass, build succeeds; Verify block passed
-- planner reviewed phase-0001: diff bb124aa..cdb7a97 matches the plan; re-ran npm run check (0/0), npm test (104 pass), npm run build with dist unchanged; accepted
-- delegated phase-0002 to opencode (default model) via herdr-subagent
-- phase-0002 done: remembered editor tab per kind added to store (`lastProxyTab`, `lastTunnelTab`), ProxyEditor/TunnelEditor seed `activeTab` from it and record on user pick via `pickTab`; Verify block passed (grep counts 1/1/2/3, svelte-check 0/0, npm test 104 pass, vite build succeeded); committed source + regenerated dist on branch goal/20261201-sidebar-ux
-- planner reviewed phase-0002: diff e982ea4..5ba0ca2 matches snippets A-C; re-ran npm run check (0/0), npm test (104 pass), npm run build with dist unchanged; accepted
-- delegated phase-0003 to agy --model gemini-4-neon-medium via herdr-subagent
-- phase-0003 done: added `reorder_by_id`, `reorder_proxies`/`reorder_tunnels` controller methods + tests + IPC commands + UI client/mock support, removed name sorting in `tray_bridge.rs`, updated DOX.md/src-tauri/DOX.md; Verify block passed (clippy clean, cargo test 173+6 pass, svelte-check 0/0, npm test 104 pass, tray_bridge sort_by = 0)
-- planner reviewed phase-0003: diff a8dfecb..2b75fb5 read in full, matches plan; re-ran clippy -D warnings (clean), cargo test -p rusty-conduit-gui (173+6 pass, both reorder tests and tray test ran), npm run check (0/0), npm test (104 pass); confirmed reorder bumps the config revision the tray loop watches; accepted
-- delegated phase-0004 to agy --model gemini-4-neon-medium via herdr-subagent
-- phase-0004 done: added optimistic `reorderProxies`/`reorderTunnels` to `stores.svelte.ts`, sidebar Move up/Move down menu items, Alt+↑/↓ keyboard reordering with focus restore, pointer drag reordering with drop indicator and post-drag click swallow, `role="status"` announcements, updated `src-tauri/ui/DOX.md`, rebuilt `src-tauri/ui/dist/`; Verify block passed (svelte-check 0/0, npm test 104 pass, vite build succeeded, grep checks pass)
-- planner reviewed phase-0004: diff b8267d6..b827dfa read in full; checks re-run; accepted
-- Gate D passed (automated); Goal status awaiting-acceptance
-- user ran the manual checks in the app (including order persistence across restart) and accepted the result on 2026-12-01; squash checks passed; squashed 15 goal commits into one commit on top of the baseline
+- created ledger with 6 phases; replaces the completed ledger 20261201-sidebar-ux (kept in Git history)
+- user approved Gates A to C on 2026-12-24: everything upgraded to current versions (LTS where one exists), goal branch, pull request, merge by the planner once CI and Gate D pass. No release tag
+- user decision 2026-12-24: Linux builds keep the glibc 2.35 floor
+- planner completed phase-0001
+- engine v0.8.1 tagged at 9aa1a7d396cfbcc099c7ee041b433ae2ecdf973a
+- delegated phase-0002
+- phase-0002 escalated: Svelte and Tauri deprecations need out-of-scope source changes
+- planner answered the phase-0002 escalation: svelte held at 5.61 and typescript at 6.0, tray code unchanged apart from a lint exception, ui/dist committed; the svelte hold is to be named to the user
+- executor completed phase-0002; Verify exits 0
+- planner verified phase-0002 (diff and evidence read), pushed the branch and opened a draft pull request so that CI compiles Linux and Windows early; delegated phase-0003
+- phase-0003 escalated after sub-task 1: russh default algorithms and host-key checks changed, and the Linux type check cannot run on this Mac
+- planner answered the phase-0003 escalation: keep every SSH algorithm offered today, run the pin check on re-key and refuse a changed key, keep the old channel limit; added tests for re-keying and stalled channels
+- to be named to the user: RSA user keys do not work in the russh engine today (its rsa feature is off), found by reading the code
+- phase-0003 escalated at Verify: sub-tasks 1 to 5 done, two test files outside Scope need a compile fix for russh 0.67
+- planner closed phase-0003 and started phase-0004
+- planner completed phase-0004; delegated phase-0005
+- phase-0005 escalated at Verify: sub-tasks 1 to 3 done, two actionlint findings already exist on the baseline
+- planner closed phase-0005 and started phase-0006
+- planner completed phase-0006 and Gate D passed
+- accepted under the approval the user gave on 2026-12-24 (merge by the planner once CI and review pass)

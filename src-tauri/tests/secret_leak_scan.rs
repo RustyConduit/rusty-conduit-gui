@@ -343,12 +343,11 @@ async fn spawn_rejecting_server(host_key: Arc<Mutex<PrivateKey>>) -> (u16, JoinH
     let task = tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let key = host_key.lock().unwrap().clone();
-            let config = Arc::new(server::Config {
-                keys: vec![key],
-                auth_rejection_time: Duration::from_millis(1),
-                auth_rejection_time_initial: Some(Duration::ZERO),
-                ..server::Config::default()
-            });
+            let mut config = server::Config::default();
+            config.keys = vec![key];
+            config.auth_rejection_time = Duration::from_millis(1);
+            config.auth_rejection_time_initial = Some(Duration::ZERO);
+            let config = Arc::new(config);
             tokio::spawn(async move {
                 if let Ok(session) = server::run_stream(config, socket, RejectingServer).await {
                     let _ = session.await;

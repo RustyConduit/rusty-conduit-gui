@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  # Cargo.toml pulls rusty-conduit-engine by tag (v0.8.0); fetching it with the
+  # Cargo.toml pulls rusty-conduit-engine by tag (v0.8.1); fetching it with the
   # git CLI is more reliable on CI runners than Cargo's built-in git client.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   CARGO_TERM_COLOR: always
@@ -19,21 +19,21 @@ env:
 jobs:
   frontend:
     name: Frontend
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: rusty-conduit-gui/src-tauri/ui
     steps:
       - name: Check out this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: rusty-conduit-gui
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 
@@ -45,30 +45,54 @@ jobs:
   rust-and-e2e:
     name: Rust and E2E (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Linux is built and tested on the oldest system the packages support, as release.yml builds
+    # them. Empty on macOS and Windows, which means no container.
+    container:
+      image: ${{ matrix.os == 'ubuntu-26.04' && 'ubuntu:22.04' || '' }}
+      # GitHub's first process in a container never reaps orphans. The orphan guard's test needs a
+      # killed child to disappear, as it does under a real init.
+      options: --init
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-26.04, macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
         working-directory: rusty-conduit-gui
     steps:
+      # The container starts almost empty: install what GitHub's runner images already have.
+      - name: Install build tools in the container
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: /
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl dpkg-dev file g++ gcc git lsb-release make pkg-config sudo wget \
+            xdg-utils xz-utils zstd
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # GitHub mounts the runner's own tools here, built for its newer glibc. Use an empty folder,
+          # so that setup-python downloads the build for this container.
+          echo "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache-container" >> "$GITHUB_ENV"
+
       - name: Keep line endings unchanged on Windows
         if: runner.os == 'Windows'
         working-directory: ${{ github.workspace }}
         run: git config --global core.autocrlf false
 
       - name: Check out this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: rusty-conduit-gui
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install PyYAML
         run: python -m pip install pyyaml
@@ -88,6 +112,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rusty-conduit-gui -> target
+          key: ${{ runner.os == 'Linux' && 'container-ubuntu-22.04' || '' }}
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -97,9 +122,9 @@ jobs:
 
       - name: Set up Node for the IPC fixture check
         if: runner.os == 'Linux'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 

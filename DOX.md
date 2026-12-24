@@ -243,13 +243,13 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Project Contract
 
 - Cargo workspace at the repository root (`Cargo.toml`); members are `crates/*` and `src-tauri`. Shared dependency versions live in `[workspace.dependencies]`; pin them there, not in member crates.
-- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (tag `v0.8.0`, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
+- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (tag `v0.8.1`, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
 - Business logic lives in `crates/*`, which stay UI-agnostic. `src-tauri` only adapts them, and `src-tauri/ui` only talks to the backend over Tauri IPC.
 - The app never reads or writes `~/.ssh/config`, `~/.ssh/id_*`, `~/.ssh/known_hosts`, or the ambient `SSH_AUTH_SOCK`. Secrets live only in the vault, are referenced by UUID, and never appear in logs, exports, or UI state in clear.
 - Crypto stays pure Rust: no C crypto library may enter the dependency graph.
 - Versions: `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `src-tauri/ui/package.json` hold the same plain `X.Y.Z` (MSI and RPM reject labels). Release tags are `vX.Y.Z` or `vX.Y.Z-<label>` (`v0.2.0-beta.6`), and the tag's full version is the release version: `scripts/release-version.py` derives and checks it, and `release.yml` passes it as `CONDUIT_RELEASE_VERSION` to the About page, `--version`, and every release asset's file name, and marks labelled tags as pre-releases. Never ship an asset or build whose version differs from its tag; anything built outside `release.yml` reports `X.Y.Z-dev`.
 - Root-owned files: `scripts/` (CI and release helpers, run from the repo root), `.github/workflows/` (`ci.yml` gates every push and pull request; `release.yml` runs it on `v*` tags, then packages), and `docs/` (`RELEASING.md`, `TODO.md`, and design proposals such as `FUTURE-EXPORTER.md`).
-- Requirements: Rust stable, Node 22, Python 3 (PyYAML for `scripts/validate-release-config.py`). On Linux, the WebKitGTK, AppIndicator, librsvg, patchelf, D-Bus, and GTK 3 dev packages listed in `README.md`.
+- Requirements: Rust stable, Node 26, Python 3 (PyYAML for `scripts/validate-release-config.py`). On Linux, the WebKitGTK, AppIndicator, librsvg, patchelf, D-Bus, and GTK 3 dev packages listed in `README.md`.
 
 ### Verification
 

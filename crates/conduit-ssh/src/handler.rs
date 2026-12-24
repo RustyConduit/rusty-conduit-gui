@@ -1,13 +1,13 @@
 //! Hardened `russh` client handler.
 //!
-//! russh's defaults accept every server-initiated channel. This handler denies them all,
+//! This handler denies every server-initiated channel itself, whatever russh's defaults are,
 //! except `forwarded-tcpip` to an allowlisted address. Agent channels are always refused: the
 //! app never forwards an agent.
 
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
-use russh::client::{self, ChannelOpenHandle, DisconnectReason, Msg, Session};
+use russh::client::{self, ChannelOpenHandle, DisconnectReason, Msg, RekeyServerKey, Session};
 use russh::keys::PublicKeyOrCertificate;
 use russh::{Channel, ChannelOpenFailure};
 use tokio::sync::mpsc;
@@ -101,18 +101,53 @@ impl HopHandler {
             disconnects,
         }
     }
+
+    /// Refuses a re-key whose host key is no longer pinned, or differs from the previous one even
+    /// if the pin was changed to it meanwhile.
+    fn enforce_rekey(
+        &self,
+        presented: &ObservedHostKey,
+        previous: &ObservedHostKey,
+    ) -> Result<(), SshError> {
+        self.verifier.enforce(&self.hop, presented)?;
+        if presented.sha256 != previous.sha256 {
+            return Err(SshError::HostKeyChanged {
+                hop_index: self.hop.hop_index,
+                hop_id: self.hop.hop_id.clone(),
+                host: self.hop.host.clone(),
+                port: self.hop.port,
+                algorithm: presented.algorithm.clone(),
+                expected_sha256: previous.sha256.clone(),
+                sha256: presented.sha256.clone(),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl client::Handler for HopHandler {
     type Error = SshError;
 
-    /// Runs before any credential is sent, and again on every re-key.
+    /// Runs before any credential is sent, on the first key exchange only. Later ones go to
+    /// [`check_server_key_rekey`](client::Handler::check_server_key_rekey).
     async fn check_server_key(
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, SshError> {
         let observed = ObservedHostKey::from_server_key(server_public_key);
         self.verifier.enforce(&self.hop, &observed)?;
+        Ok(true)
+    }
+
+    /// Runs on every re-key: the key must still be pinned, and be the one accepted before.
+    async fn check_server_key_rekey(
+        &mut self,
+        server_key: RekeyServerKey<'_>,
+    ) -> Result<bool, SshError> {
+        self.enforce_rekey(
+            &ObservedHostKey::from_server_key(server_key.presented),
+            &ObservedHostKey::from_server_key(server_key.previous),
+        )?;
         Ok(true)
     }
 
@@ -358,6 +393,26 @@ mod tests {
         assert!(matches!(
             handler.check_server_key(&key).await,
             Err(SshError::HostKeyUnknown { hop_index: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn rekey_accepts_only_the_pinned_and_unchanged_key() {
+        let observe = |key: PublicKey| ObservedHostKey::from_server_key(&key.into());
+        let key = public_key();
+        let (first, other) = (observe(key.clone()), observe(public_key()));
+        let handler = HopHandler::new(hop(), pinned(&key), ChannelPolicy::default(), None);
+
+        assert!(handler.enforce_rekey(&first, &first).is_ok());
+        // The server switches to a key that is not pinned.
+        assert!(matches!(
+            handler.enforce_rekey(&other, &first),
+            Err(SshError::HostKeyChanged { sha256, .. }) if sha256 == other.sha256
+        ));
+        // The server switches to a key that is pinned, but was not the one accepted before.
+        assert!(matches!(
+            handler.enforce_rekey(&first, &other),
+            Err(SshError::HostKeyChanged { expected_sha256, .. }) if expected_sha256 == other.sha256
         ));
     }
 

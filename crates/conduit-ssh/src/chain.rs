@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use conduit_core::TunnelConfig;
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse, Msg};
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
-use russh::{Channel, Disconnect};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use russh::{kex, Channel, Disconnect, Preferred};
 use tokio::net::{lookup_host, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -139,14 +139,38 @@ impl ChainOptions {
     }
 
     fn client_config(&self) -> Arc<client::Config> {
-        Arc::new(client::Config {
-            keepalive_interval: Some(self.keepalive_interval).filter(|d| !d.is_zero()),
-            keepalive_max: self.keepalive_max,
-            inactivity_timeout: None,
-            nodelay: true,
-            ..client::Config::default()
-        })
+        let mut config = client::Config::default();
+        config.preferred = preferred_algorithms();
+        config.keepalive_interval = Some(self.keepalive_interval).filter(|d| !d.is_zero());
+        config.keepalive_max = self.keepalive_max;
+        config.inactivity_timeout = None;
+        config.nodelay = true;
+        // Every proxied connection is one channel. russh stops at 1024 by default and then refuses
+        // the channels a server opens for reverse forwards, so a busy Tunnel would lose them.
+        config.max_channels = usize::MAX;
+        Arc::new(config)
     }
+}
+
+/// russh's default algorithms, plus the ones it offered before 0.67, so that no server drops out.
+fn preferred_algorithms() -> Preferred {
+    let mut preferred = Preferred::DEFAULT;
+    // Off by default since 0.67.1 for the CPU time they cost a server. Last, so that they are used
+    // only with a server that has nothing else in common with us.
+    preferred.kex.to_mut().extend([
+        kex::DH_G18_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G16_SHA512,
+        kex::DH_G15_SHA512,
+    ]);
+    // Without the `key-rsa` feature russh no longer offers RSA host keys. It cannot verify them
+    // either way, but the offer stays the same.
+    preferred.key.to_mut().extend([
+        Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
+        Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
+        Algorithm::Rsa { hash: None },
+    ]);
+    preferred
 }
 
 /// A connected, authenticated chain. Holds every hop open.

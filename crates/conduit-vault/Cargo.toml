@@ -9,7 +9,7 @@ license = "BSD-3-Clause"
 russh = { workspace = true }
 chacha20poly1305 = { workspace = true }
 argon2 = { workspace = true }
-rand = { workspace = true }
+getrandom = { workspace = true }
 zeroize = { workspace = true }
 secrecy = { workspace = true }
 keyring-core = { workspace = true }
@@ -35,10 +35,11 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
 
-# Linux: Secret Service over pure-Rust D-Bus (zbus) with pure-Rust crypto. The async-io runtime
-# runs on its own, so calls work from any thread, inside the app's Tokio runtime or not.
+# Linux: Secret Service over pure-Rust D-Bus (zbus) with pure-Rust crypto. `rt-default` is zbus's
+# own runtime, so calls work from any thread, inside the app's Tokio runtime or not. No crate in
+# the workspace may turn on zbus's `tokio` feature, which would replace it inside Tokio.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["crypto-rust", "rt-default"] }
 
 # Dev-dependencies: only needed by the key tests, which encrypt an OpenSSH key
 # via ssh-key's `PrivateKey::encrypt` (requires a `rand_core 0.10` `TryCryptoRng`).

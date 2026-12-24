@@ -16,8 +16,8 @@ members = [
 
 # Shared workspace dependencies so every crate pins identical versions.
 [workspace.dependencies]
-# Library-first proxy engine (U1), pinned to the engine's v0.8.0 tag.
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.8.0", features = ["import"] }
+# Library-first proxy engine (U1), pinned to the engine's v0.8.1 tag.
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.8.1", features = ["import"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -28,18 +28,32 @@ toml = "1.2"
 tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 # conduit-runtime: External TOML link mode follows the linked file with OS file events.
-notify = "6"
+notify = "9"
 
 # conduit-vault: envelope encryption, key management, and keyring.
-chacha20poly1305 = { version = "0.10", features = ["alloc"] }
-argon2 = { version = "0.5" }
-rand = "0.8"
+# `zeroize` wipes key material after use. chacha20poly1305 did that without a feature until 0.11.
+chacha20poly1305 = { version = "0.11", features = ["alloc", "zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4"
 zeroize = { version = "1", features = ["derive"] }
 secrecy = "0.10"
 # russh::keys provides pure-Rust OpenSSH/PEM/PKCS#8 key parsing and Ed25519/ECDSA-P256 generation.
-russh = { version = "0.65", default-features = false, features = ["ring"] }
+# Its optional algorithms are crate features since 0.66. This set is what 0.65 always had; without
+# them, servers and keys that work today would fail. `key-rsa` stays off, as RSA was before.
+russh = { version = "0.67", default-features = false, features = [
+    "ring",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-encryption",
+    "hash-sha1",
+] }
 keyring-core = "1.1"
-base64 = "0.22"
+base64 = "0.23"
 pkcs8 = { version = "0.11", features = ["pem", "encryption"] }
 p256 = { version = "0.14", features = ["ecdsa"] }
 elliptic-curve = { version = "0.14" }
@@ -48,7 +62,7 @@ elliptic-curve = { version = "0.14" }
 ring = "0.17"
 libc = "0.2"
 # conduit-openssh on Windows: owner-only security descriptors for agent pipes and runtime dirs.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 # Keep debug builds of the workspace crates fast to compile.
 [profile.dev]

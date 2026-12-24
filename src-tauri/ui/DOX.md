@@ -18,7 +18,7 @@ Owns everything under `src-tauri/ui/`. Inherits all root and `../DOX.md` rules a
 - Tests run with Node's built-in runner (`node --experimental-strip-types --test`); there is no `@types/node` (see `src/lib/node-test.d.ts`).
 
 ## Verification
-- `npm run check` (svelte-check, fails on warnings), `npm test`, and `npm run build` must pass — CI runs all three on Node 22.
+- `npm run check` (svelte-check, fails on warnings), `npm test`, and `npm run build` must pass — CI runs all three on Node 26.
 
 ## Feature Map
 - **App shell** — mount point, top-level layout, sidebar (drag, Alt+↑/↓, and menu reordering of saved Proxies and Tunnels), log drawer, context menu, and tooltips. Start: `src/main.ts`. Files: `src/lib/components/App.svelte`, `src/lib/components/Sidebar.svelte`, `src/lib/components/LogDrawer.svelte`, `src/lib/components/ContextMenu.svelte`, `src/lib/tooltip.ts`, `src/app.css`.

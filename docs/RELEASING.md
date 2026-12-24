@@ -8,7 +8,7 @@ This runbook covers how to cut a release, build installers locally, configure si
 | --- | --- | --- | --- |
 | Windows | x64, arm64 | Per-user NSIS `.exe`, `.msi` | `windows-latest` |
 | macOS | Universal (`lipo`) | `.dmg`, `.app.tar.gz` | `macos-latest` |
-| Linux | x64, arm64 | `.deb`, `.rpm`, `.AppImage` | `ubuntu-22.04`, `ubuntu-22.04-arm` |
+| Linux | x64, arm64 | `.deb`, `.rpm`, `.AppImage` | `ubuntu-26.04`, `ubuntu-26.04-arm`, both in an `ubuntu:22.04` container |
 
 Every release also includes `SHA256SUMS.txt`.
 
@@ -51,7 +51,7 @@ python3 scripts/release-version.py --ref-type tag --ref-name v0.2.0-beta.6
 The workspace `Cargo.toml` pulls the shared engine, `rusty-conduit-engine`, from a pinned tag:
 
 ```toml
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.8.0", features = ["import"] }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.8.1", features = ["import"] }
 ```
 
 No sibling checkout is needed, locally or in CI. Cargo fetches that tag on the first build, and `Cargo.lock` records the exact commit.
@@ -65,7 +65,7 @@ No sibling checkout is needed, locally or in CI. Cargo fetches that tag on the f
 
 Install the prerequisites:
 
-- Rust stable, Node 22, and Python 3
+- Rust stable, Node 26, and Python 3
 - Tauri CLI: `npm ci` in `src-tauri/ui` installs it (`@tauri-apps/cli`, pinned to an exact version in `package.json`) as `src-tauri/ui/node_modules/.bin/tauri`
 - On Debian or Ubuntu:
 
@@ -133,7 +133,7 @@ Signing is optional. Add these as GitHub Actions repository secrets.
 
 ## 5. Linux baseline
 
-Linux builds run on Ubuntu 22.04, so the binaries link against its glibc (the core system C library). The supported baseline is **Ubuntu 22.04 / Debian 12** or newer. Do not build release packages on a newer distribution, because the result may not start on the baseline.
+Linux builds run in an `ubuntu:22.04` container (GitHub is retiring its Ubuntu 22.04 runners), so the binaries link against its glibc (the core system C library). The supported baseline is **Ubuntu 22.04 / Debian 12** or newer. Do not build release packages on a newer distribution, because the result may not start on the baseline: `release.yml` fails if a binary needs a glibc newer than 2.35.
 
 **Flatpak and Snap are deferred.** Their sandboxes conflict with what this app needs: host networking, local sockets, the system tray, and autostart.
 

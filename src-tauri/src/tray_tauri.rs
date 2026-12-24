@@ -141,6 +141,9 @@ impl<R: Runtime> TauriTrayBackend<R> {
 
         let (event_actions, event_subscribers) = (Arc::clone(&actions), Arc::clone(&subscribers));
         let click_subscribers = Arc::clone(&subscribers);
+        // `icon_as_template` is kept on purpose: its replacement, `icon_templated`, changes how the
+        // icon is set, which needs a visual check of the macOS menu bar.
+        #[allow(deprecated)]
         let mut builder = TrayIconBuilder::with_id(TRAY_ID)
             .menu(&menu)
             .show_menu_on_left_click(MENU_ON_LEFT_CLICK)

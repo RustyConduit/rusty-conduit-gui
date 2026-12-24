@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  # Cargo.toml pulls rusty-conduit-engine by tag (v0.8.0); fetching it with the
+  # Cargo.toml pulls rusty-conduit-engine by tag (v0.8.1); fetching it with the
   # git CLI is more reliable on CI runners than Cargo's built-in git client.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   CARGO_TERM_COLOR: always
@@ -28,13 +28,13 @@ jobs:
   # because MSI and RPM versions cannot carry a pre-release label.
   version:
     name: Release version
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
       - name: Check out this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -48,19 +48,24 @@ jobs:
     name: Package (${{ matrix.name }})
     needs: [verify, version]
     runs-on: ${{ matrix.os }}
+    # Linux packages must run on Ubuntu 22.04 and Debian 12 (glibc 2.35), so they are built there.
+    # GitHub is retiring its Ubuntu 22.04 runners. Empty on macOS and Windows: no container.
+    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: linux-x64
-            os: ubuntu-22.04
+            os: ubuntu-26.04
+            container: ubuntu:22.04
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
             stage_args: --target x86_64-unknown-linux-gnu
             platform: linux
             artifacts: deb/*.deb rpm/*.rpm appimage/*.AppImage
           - name: linux-arm64
-            os: ubuntu-22.04-arm
+            os: ubuntu-26.04-arm
+            container: ubuntu:22.04
             target: aarch64-unknown-linux-gnu
             rust_targets: aarch64-unknown-linux-gnu
             stage_args: --target aarch64-unknown-linux-gnu
@@ -95,32 +100,53 @@ jobs:
         working-directory: rusty-conduit-gui
     env:
       TARGET: ${{ matrix.target }}
+      # The newest glibc the Linux binaries may need.
+      GLIBC_FLOOR: "2.35"
+      # The AppImage tools are AppImages themselves, and a container has no FUSE to mount them.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
       BUNDLE_DIR: target/${{ matrix.target }}/release/bundle
       # Read by the frontend build (About page) and the app binary (`--version`).
       CONDUIT_RELEASE_VERSION: ${{ needs.version.outputs.version }}
       # The secrets context is not available in step `if` conditions.
       HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
     steps:
+      # The container starts almost empty: install what GitHub's runner images already have.
+      - name: Install build tools in the container
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: /
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl dpkg-dev file g++ gcc git lsb-release make pkg-config sudo wget \
+            xdg-utils xz-utils zstd
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # GitHub mounts the runner's own tools here, built for its newer glibc. Use an empty folder,
+          # so that setup-python downloads the build for this container.
+          echo "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache-container" >> "$GITHUB_ENV"
+
       - name: Keep line endings unchanged on Windows
         if: runner.os == 'Windows'
         working-directory: ${{ github.workspace }}
         run: git config --global core.autocrlf false
 
       - name: Check out this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: rusty-conduit-gui
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 
@@ -136,13 +162,15 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+          # A space-separated list: split it on purpose.
+          # shellcheck disable=SC2086
           rustup target add $RUST_TARGETS
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rusty-conduit-gui -> target
-          key: release-${{ matrix.name }}
+          key: release-${{ matrix.name }}-${{ matrix.container || matrix.os }}
 
       # `npm ci` also installs the Tauri CLI, pinned in package.json as @tauri-apps/cli.
       - name: Build frontend
@@ -154,7 +182,10 @@ jobs:
       - name: Stage conduit-worker
         env:
           STAGE_ARGS: ${{ matrix.stage_args }}
-        run: python scripts/stage-worker.py $STAGE_ARGS
+        run: |
+          # Several arguments in one variable: split it on purpose.
+          # shellcheck disable=SC2086
+          python scripts/stage-worker.py $STAGE_ARGS
 
       - name: Import Windows signing certificate
         id: windows_signing
@@ -220,6 +251,18 @@ jobs:
           fi
           src-tauri/ui/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json --target "$TARGET"
 
+      - name: Check the glibc floor
+        if: runner.os == 'Linux'
+        run: |
+          for bin in "target/$TARGET/release/rusty-conduit-gui" "src-tauri/binaries/conduit-worker-$TARGET"; do
+            needed="$(readelf -V -W "$bin" | grep -oE 'Name: GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/Name: GLIBC_//' | sort -V | tail -n 1)"
+            echo "$bin needs glibc ${needed:-none} (floor $GLIBC_FLOOR)"
+            if [ -z "$needed" ] || [ "$(printf '%s\n' "$GLIBC_FLOOR" "$needed" | sort -V | tail -n 1)" != "$GLIBC_FLOOR" ]; then
+              echo "::error::$bin needs glibc ${needed:-(not found)}, but the floor is $GLIBC_FLOOR"
+              exit 1
+            fi
+          done
+
       - name: Smoke test bundles
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -262,7 +305,7 @@ jobs:
           fi
 
       - name: Upload release files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bundle-${{ matrix.name }}
           path: rusty-conduit-gui/release-files/*
@@ -271,12 +314,12 @@ jobs:
   release:
     name: Release
     needs: [package, version]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
       - name: Download bundles
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: bundle-*
           path: dist
@@ -290,7 +333,7 @@ jobs:
           sha256sum --check --strict SHA256SUMS.txt
 
       - name: Upload checksums
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: checksums
           path: dist/SHA256SUMS.txt
