@@ -32,9 +32,9 @@
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0001 done; engine v0.8.1 is released; phase-0002 waits for the executor to be free
-- Next role: planner
-- Next action: delegate phase-0002 once the tag exists
+- Current position: phase-0002 delegated
+- Next role: executor
+- Next action: execute phase-0002
 - Last verified evidence: format_compat passes on the baseline, 4 of 4
 - Blockers: none
 
@@ -50,3 +50,4 @@
 - user decision 2026-12-24: Linux builds keep the glibc 2.35 floor
 - planner completed phase-0001
 - engine v0.8.1 tagged at 9aa1a7d396cfbcc099c7ee041b433ae2ecdf973a
+- delegated phase-0002
