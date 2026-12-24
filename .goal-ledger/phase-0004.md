@@ -1,6 +1,6 @@
 # phase-0004 — Update the vault's encryption libraries
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: phase-0003
 - Goal: argon2, chacha20poly1305, and rand are current, and v1.1.3 files still open.
@@ -16,7 +16,7 @@ a v1.1.3 install must also be able to open a vault this version writes, because 
 - Out: crates/conduit-vault/tests/fixtures/ (existing files), every other crate
 
 ## Sub-tasks
-1. [todo] Update the three crates and adapt crypto.rs, keys.rs, and store.rs, keeping the operating system as the only source of randomness — done when: `cargo test -p conduit-vault` passes with the fixtures unchanged
+1. [ongoing] Update the three crates and adapt crypto.rs, keys.rs, and store.rs, keeping the operating system as the only source of randomness — done when: `cargo test -p conduit-vault` passes with the fixtures unchanged
 2. [todo] Write a vault and backup with the new code and open them with the baseline commit's code — done when: the baseline's format_compat test passes on them
 3. [todo] Confirm Argon2's working memory is still mapped and released the way crypto.rs intends — done when: the existing memory test passes and the diff shows no change to that code path beyond types
 

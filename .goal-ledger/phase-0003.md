@@ -1,6 +1,6 @@
 # phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 
-- Status: needs-human — reason: Verify fails at clippy with E0639 in two test files outside Scope: russh 0.67 made `server::Config` non-exhaustive, so crates/conduit-openssh/tests/openssh_loopback.rs:97 and src-tauri/tests/secret_leak_scan.rs:346 must set its fields one by one instead of using a struct literal. May the executor add both files to its changes? With only that change, the whole Verify chain exits 0 in a scratch copy
+- Status: done
 - Owner: executor
 - Depends on: phase-0002
 - Goal: russh, notify, windows-sys, zbus, and the keyring stores are at their latest stable versions with unchanged behaviour.
@@ -56,6 +56,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - sub-task 5: tests/rekey.rs, one test in tests/upload_burst.rs, one unit test in src/handler.rs
 - edited crates/conduit-openssh/tests/openssh_loopback.rs by mistake, noticed it is outside Scope, and reverted it before any commit
 - escalated at Verify: two test files outside Scope do not compile with russh 0.67
+- planner: made the mechanical server::Config edit in the two out-of-scope test files and closed the phase
 
 ## Evidence
 - (append-only: command → observed result)
@@ -86,3 +87,5 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - sub-task 5 (b), limits: russh's server cannot swap its host key and RekeyServerKey cannot be built outside russh, so the loopback test moves the pin instead, and the unit test calls enforce_rekey, which check_server_key_rekey only wraps
 - Verify → fails at its first link, clippy: E0639 at src-tauri/tests/secret_leak_scan.rs:346 and crates/conduit-openssh/tests/openssh_loopback.rs:97, no other error
 - Verify in a scratch copy with only those two files adapted → exit 0
+- planner, exit codes checked: clippy → 0; `cargo test --workspace --locked` → 0, 677 passed, 0 failed; Windows type check → 0; PURE_RUST_CRYPTO_OK; fixtures unchanged
+- planner, keyring against a real Secret Service (gnome-keyring in a Debian trixie container, with the app's calls): store 2.0.0 reads and deletes entries written by 1.0.1, inside a Tokio runtime too, and 1.0.1 reads entries written by 2.0.0

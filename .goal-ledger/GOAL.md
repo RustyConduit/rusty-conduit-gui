@@ -6,7 +6,7 @@
 - Done when: the Full verification command exits 0, pull request CI is green on Linux, macOS, and Windows without Node.js 20 warnings, and crates/conduit-vault/tests/format_compat.rs passes with its v1.1.3 fixtures unchanged.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0002
+- Last completed phase: phase-0003
 
 ## Execution
 - Execution mode: delegated
@@ -26,17 +26,17 @@
 ## Phases
 - [done] phase-0001 — Lock the vault and backup file formats
 - [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
-- [needs-human — reason: Verify fails at clippy with E0639 in two test files outside Scope: russh 0.67 made `server::Config` non-exhaustive, so crates/conduit-openssh/tests/openssh_loopback.rs:97 and src-tauri/tests/secret_leak_scan.rs:346 must set its fields one by one instead of using a struct literal. May the executor add both files to its changes? With only that change, the whole Verify chain exits 0 in a scratch copy] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
-- [todo] phase-0004 — Update the vault's encryption libraries
+- [done] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
+- [ongoing] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0003 blocked at Verify
+- Current position: phase-0004 in progress (planner)
 - Next role: planner
-- Next action: resolve phase-0003 blocker
-- Last verified evidence: phase-0002 Verify chain exits 0 on macOS
-- Blockers: Verify fails at clippy with E0639 in two test files outside Scope: russh 0.67 made `server::Config` non-exhaustive, so crates/conduit-openssh/tests/openssh_loopback.rs:97 and src-tauri/tests/secret_leak_scan.rs:346 must set its fields one by one instead of using a struct literal. May the executor add both files to its changes? With only that change, the whole Verify chain exits 0 in a scratch copy
+- Next action: finish phase-0004
+- Last verified evidence: phase-0003: 677 workspace tests pass; keyring entries readable across store versions
+- Blockers: none
 
 ## Review
 - Reviewed by: none
@@ -59,3 +59,4 @@
 - planner answered the phase-0003 escalation: keep every SSH algorithm offered today, run the pin check on re-key and refuse a changed key, keep the old channel limit; added tests for re-keying and stalled channels
 - to be named to the user: RSA user keys do not work in the russh engine today (its rsa feature is off), found by reading the code
 - phase-0003 escalated at Verify: sub-tasks 1 to 5 done, two test files outside Scope need a compile fix for russh 0.67
+- planner closed phase-0003 and started phase-0004
