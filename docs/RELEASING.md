@@ -8,7 +8,7 @@ This runbook covers how to cut a release, build installers locally, configure si
 | --- | --- | --- | --- |
 | Windows | x64, arm64 | Per-user NSIS `.exe`, `.msi` | `windows-latest` |
 | macOS | Universal (`lipo`) | `.dmg`, `.app.tar.gz` | `macos-latest` |
-| Linux | x64, arm64 | `.deb`, `.rpm`, `.AppImage` | `ubuntu-22.04`, `ubuntu-22.04-arm` |
+| Linux | x64, arm64 | `.deb`, `.rpm`, `.AppImage` | `ubuntu-26.04`, `ubuntu-26.04-arm`, both in an `ubuntu:22.04` container |
 
 Every release also includes `SHA256SUMS.txt`.
 
@@ -133,7 +133,7 @@ Signing is optional. Add these as GitHub Actions repository secrets.
 
 ## 5. Linux baseline
 
-Linux builds run on Ubuntu 22.04, so the binaries link against its glibc (the core system C library). The supported baseline is **Ubuntu 22.04 / Debian 12** or newer. Do not build release packages on a newer distribution, because the result may not start on the baseline.
+Linux builds run in an `ubuntu:22.04` container (GitHub is retiring its Ubuntu 22.04 runners), so the binaries link against its glibc (the core system C library). The supported baseline is **Ubuntu 22.04 / Debian 12** or newer. Do not build release packages on a newer distribution, because the result may not start on the baseline: `release.yml` fails if a binary needs a glibc newer than 2.35.
 
 **Flatpak and Snap are deferred.** Their sandboxes conflict with what this app needs: host networking, local sockets, the system tray, and autostart.
 

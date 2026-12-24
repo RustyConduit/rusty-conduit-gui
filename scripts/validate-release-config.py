@@ -16,7 +16,9 @@ REQUIRED_JOBS = {
     "ci.yml": {"frontend", "rust-and-e2e"},
     "release.yml": {"verify", "version", "package", "release"},
 }
-CI_OSES = {"ubuntu-22.04", "macos-latest", "windows-latest"}
+CI_OSES = {"ubuntu-26.04", "macos-latest", "windows-latest"}
+# Linux packages are built in this container, whose glibc (2.35) is the oldest supported.
+LINUX_CONTAINER = "ubuntu:22.04"
 FRONTEND_COMMANDS = ("npm ci", "npm run check", "npm test", "npm run build")
 CI_COMMANDS = (
     "cargo clippy --workspace --all-targets -- -D warnings",
@@ -27,8 +29,8 @@ CI_COMMANDS = (
     '--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests',
 )
 RELEASE_TARGETS = {
-    "linux-x64": ("ubuntu-22.04", "x86_64-unknown-linux-gnu"),
-    "linux-arm64": ("ubuntu-22.04-arm", "aarch64-unknown-linux-gnu"),
+    "linux-x64": ("ubuntu-26.04", "x86_64-unknown-linux-gnu"),
+    "linux-arm64": ("ubuntu-26.04-arm", "aarch64-unknown-linux-gnu"),
     "macos-universal": ("macos-latest", "universal-apple-darwin"),
     "windows-x64": ("windows-latest", "x86_64-pc-windows-msvc"),
     "windows-arm64": ("windows-latest", "aarch64-pc-windows-msvc"),
@@ -37,6 +39,7 @@ PACKAGE_COMMANDS = (
     "scripts/stage-worker.py",
     "tauri build --config src-tauri/tauri.bundle.conf.json",
     "scripts/smoke-test-bundle.py",
+    "GLIBC_FLOOR",
 )
 RELEASE_COMMANDS = ("SHA256SUMS.txt", "gh release create", "--draft", "--prerelease")
 # The tag's full version (v0.2.0-beta.6 -> 0.2.0-beta.6) labels the app and every asset.
@@ -287,6 +290,8 @@ def check_ci(document, errors):
     rust = jobs.get("rust-and-e2e")
     if set(job_matrix(rust).get("os", [])) != CI_OSES:
         errors.append(f"ci.yml: rust-and-e2e matrix must be exactly {sorted(CI_OSES)}")
+    if f"'{LINUX_CONTAINER}'" not in str((rust or {}).get("container")):
+        errors.append(f"ci.yml: rust-and-e2e must run Linux in the container {LINUX_CONTAINER}")
     require_commands("ci.yml", "rust-and-e2e", rust, CI_COMMANDS, errors)
     if "actions/checkout" not in job_uses(rust):
         errors.append("ci.yml: rust-and-e2e must check out the repository")
@@ -338,6 +343,12 @@ def check_release(document, text, errors):
     found = {entry.get("name"): (entry.get("os"), entry.get("target")) for entry in include}
     if found != RELEASE_TARGETS:
         errors.append(f"release.yml: package matrix must be exactly {RELEASE_TARGETS}")
+    for entry in include:
+        expected = LINUX_CONTAINER if entry.get("name", "").startswith("linux-") else None
+        if entry.get("container") != expected:
+            errors.append(f"release.yml: {entry.get('name')} must have container {expected}")
+    if package.get("container") != "${{ matrix.container }}":
+        errors.append("release.yml: package must run in the matrix container")
     require_commands("release.yml", "package", package, PACKAGE_COMMANDS, errors)
     if "actions/checkout" not in job_uses(package):
         errors.append("release.yml: package must check out the repository")

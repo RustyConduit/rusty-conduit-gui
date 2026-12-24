@@ -19,7 +19,7 @@ env:
 jobs:
   frontend:
     name: Frontend
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: rusty-conduit-gui/src-tauri/ui
@@ -45,15 +45,32 @@ jobs:
   rust-and-e2e:
     name: Rust and E2E (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Linux is built and tested on the oldest system the packages support, as release.yml builds
+    # them. Empty on macOS and Windows, which means no container.
+    container: ${{ matrix.os == 'ubuntu-26.04' && 'ubuntu:22.04' || '' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-26.04, macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
         working-directory: rusty-conduit-gui
     steps:
+      # The container starts almost empty: install what GitHub's runner images already have.
+      - name: Install build tools in the container
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: /
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl dpkg-dev file g++ gcc git lsb-release make pkg-config sudo wget \
+            xdg-utils xz-utils zstd
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Keep line endings unchanged on Windows
         if: runner.os == 'Windows'
         working-directory: ${{ github.workspace }}
@@ -88,6 +105,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rusty-conduit-gui -> target
+          key: ${{ runner.os == 'Linux' && 'container-ubuntu-22.04' || '' }}
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
