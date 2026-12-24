@@ -70,6 +70,9 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
             sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # GitHub mounts the runner's own tools here, built for its newer glibc. Use an empty folder,
+          # so that setup-python downloads the build for this container.
+          echo "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache-container" >> "$GITHUB_ENV"
 
       - name: Keep line endings unchanged on Windows
         if: runner.os == 'Windows'
