@@ -762,6 +762,8 @@ fn hops_never_get_an_agent_channel_back_to_the_app() {
 const MITM_BODY: &[u8] = b"decrypted origin response";
 const MITM_PATH: &str = "/inspected/path";
 
+// `ring` is kept on purpose (pure-Rust crypto, no aws-lc)
+#[allow(deprecated)]
 fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

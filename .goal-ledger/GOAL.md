@@ -6,7 +6,7 @@
 - Done when: the Full verification command exits 0, pull request CI is green on Linux, macOS, and Windows without Node.js 20 warnings, and crates/conduit-vault/tests/format_compat.rs passes with its v1.1.3 fixtures unchanged.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0001
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
@@ -25,17 +25,17 @@
 
 ## Phases
 - [done] phase-0001 — Lock the vault and backup file formats
-- [ongoing] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
+- [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 - [todo] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [todo] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0002 executing
-- Next role: executor
-- Next action: finish phase-0002
-- Last verified evidence: format_compat passes on the baseline, 4 of 4
+- Current position: phase-0002 done
+- Next role: planner
+- Next action: review phase-0002 and continue
+- Last verified evidence: phase-0002 Verify chain exits 0 on macOS
 - Blockers: none
 
 ## Review
@@ -53,3 +53,4 @@
 - delegated phase-0002
 - phase-0002 escalated: Svelte and Tauri deprecations need out-of-scope source changes
 - planner answered the phase-0002 escalation: svelte held at 5.61 and typescript at 6.0, tray code unchanged apart from a lint exception, ui/dist committed; the svelte hold is to be named to the user
+- executor completed phase-0002; Verify exits 0

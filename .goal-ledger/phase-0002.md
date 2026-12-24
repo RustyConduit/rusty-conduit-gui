@@ -1,6 +1,6 @@
 # phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 
-- Status: ongoing
+- Status: done
 - Owner: executor
 - Depends on: phase-0001
 - Goal: Everything that updates without a new major is current, on engine v0.8.1.
@@ -26,8 +26,8 @@ target-lexicon staying at 0.13.5 is accepted.
 ## Sub-tasks
 1. [done] Pin rusty-conduit-engine to v0.8.1 and update every line that names v0.8.0 as the pin — done when: `git grep -n 'v0\.8\.0' -- ':!.goal-ledger' ':!*lock*'` finds nothing that means the engine
 2. [done] Set base64 to 0.23 and run `cargo update` — done when: `cargo update --dry-run --verbose` lists only the crates this phase leaves out, and what they hold back
-3. [ongoing] In src-tauri/ui run `npm update`, move dev dependencies to their latest stable major where peers allow it, and keep the lock file in step — done when: `npm outdated` lists only packages Evidence explains
-4. [todo] Handle deprecation warnings: rustls marks `rustls::crypto::ring::default_provider` as deprecated since 0.23.48. If this repo calls it, use `#[allow(deprecated)]` on the smallest item with the comment "`ring` is kept on purpose (pure-Rust crypto, no aws-lc)" — done when: clippy passes with -D warnings
+3. [done] In src-tauri/ui run `npm update`, move dev dependencies to their latest stable major where peers allow it, and keep the lock file in step — done when: `npm outdated` lists only packages Evidence explains
+4. [done] Handle deprecation warnings: rustls marks `rustls::crypto::ring::default_provider` as deprecated since 0.23.48. If this repo calls it, use `#[allow(deprecated)]` on the smallest item with the comment "`ring` is kept on purpose (pure-Rust crypto, no aws-lc)" — done when: clippy passes with -D warnings
 
 ## Verify
 ```sh
@@ -46,6 +46,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - Verify's Rust commands run early as a diagnostic; sub-task 4 not started, no source file changed
 - escalated on sub-task 3; ui/dist is rebuilt in the worktree but not committed, because it is outside Scope
 - planner: answered the four questions and returned the phase to todo for sub-tasks 3 and 4
+- sub-task 3: resumed; svelte held at ~5.61.1 per planner decision 1
+- sub-task 4: `#[allow(deprecated)]` with its comment on `tls_provider` in e2e_tunnels.rs and on the `builder` statement in tray_tauri.rs
+- Verify passed on the first run; ui/dist rebuilt by its last build step
 
 ## Evidence
 - (append-only: command → observed result)
@@ -57,3 +60,6 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 - diagnostic: `cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings` → exit 101, two errors: rustls ring::default_provider at crates/conduit-runtime/tests/e2e_tunnels.rs:766 (expected, sub-task 4) and tauri icon_as_template at src-tauri/src/tray_tauri.rs:148; the same command with `-A deprecated` → exit 0
 - diagnostic: `cargo test --workspace --locked --no-fail-fast` → exit 0, no failures; `cargo test -p rusty-conduit-gui --test secret_leak_scan --locked` → 6 passed; `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK; vault fixtures unchanged
 - `python3 scripts/validate-release-config.py` (not in this phase's Verify) → exit 1, PyYAML is not installed for /usr/bin/python3; it is in the goal's Full verification
+- sub-task 3: `npm outdated` → svelte 5.61.1 (latest 5.63.0, planner decision 1) and typescript 6.0.3 (latest 7.1.2, planner decision 4); `npm run check` → 0 errors, 0 warnings
+- sub-task 4: `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0, as the first link of Verify
+- Verify, whole chain in one run on macOS → exit 0: no Rust test failures, secret_leak_scan 6 passed, PURE_RUST_CRYPTO_OK, svelte-check 0 warnings, npm test 104 of 104, build ok, vault fixtures unchanged
