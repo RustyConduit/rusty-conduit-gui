@@ -32,9 +32,9 @@
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0002 done
-- Next role: planner
-- Next action: review phase-0002 and continue
+- Current position: phase-0003 delegated
+- Next role: executor
+- Next action: execute phase-0003
 - Last verified evidence: phase-0002 Verify chain exits 0 on macOS
 - Blockers: none
 
@@ -54,3 +54,4 @@
 - phase-0002 escalated: Svelte and Tauri deprecations need out-of-scope source changes
 - planner answered the phase-0002 escalation: svelte held at 5.61 and typescript at 6.0, tray code unchanged apart from a lint exception, ui/dist committed; the svelte hold is to be named to the user
 - executor completed phase-0002; Verify exits 0
+- planner verified phase-0002 (diff and evidence read), pushed the branch and opened a draft pull request so that CI compiles Linux and Windows early; delegated phase-0003
