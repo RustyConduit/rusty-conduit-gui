@@ -20,6 +20,7 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 pkcs8 = { workspace = true }
 p256 = { workspace = true }
+rsa = { workspace = true }
 elliptic-curve = { workspace = true }
 
 # Maps Argon2's working memory on its own, so it is returned to the OS right after use.

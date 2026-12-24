@@ -152,7 +152,8 @@ impl ChainOptions {
     }
 }
 
-/// russh's default algorithms, plus the ones it offered before 0.67, so that no server drops out.
+/// russh's default algorithms, plus the key exchanges it offered before 0.67, so that no server drops
+/// out, and without SHA-1 host-key signatures, which can be forged.
 fn preferred_algorithms() -> Preferred {
     let mut preferred = Preferred::DEFAULT;
     // Off by default since 0.67.1 for the CPU time they cost a server. Last, so that they are used
@@ -163,13 +164,7 @@ fn preferred_algorithms() -> Preferred {
         kex::DH_G16_SHA512,
         kex::DH_G15_SHA512,
     ]);
-    // Without the `key-rsa` feature russh no longer offers RSA host keys. It cannot verify them
-    // either way, but the offer stays the same.
-    preferred.key.to_mut().extend([
-        Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
-        Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
-        Algorithm::Rsa { hash: None },
-    ]);
+    preferred.key.to_mut().retain(|key| *key != Algorithm::Rsa { hash: None });
     preferred
 }
 

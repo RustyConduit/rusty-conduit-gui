@@ -25,7 +25,7 @@ Owns everything under `crates/conduit-vault/`. Inherits all root DOX rules and a
 - **Vault lifecycle and record store** — create, unlock, lock, rekey, and CRUD over encrypted records in `vault.bin`. Start: `src/store.rs`. Files: `src/lib.rs`.
 - **Envelope crypto** — DEK generation, record encryption, Argon2id master-key wrapping. Start: `src/crypto.rs`.
 - **DEK keyring backends** — OS secure store and in-memory test backend. Start: `src/keyring.rs`.
-- **SSH key management** — import, generation, metadata extraction, and encrypted key backup. Start: `src/keys.rs`.
+- **SSH key management** — import (Ed25519, ECDSA P-256, and RSA from OpenSSH, PEM, PKCS#8, or PuTTY), generation, metadata extraction, and encrypted key backup. Start: `src/keys.rs`. Files: `tests/rsa_import.rs`.
 - **Security guarantees tests** — end-to-end checks through `vault.bin` on disk. Start: `tests/vault_security.rs`.
 
 ## Child DOX Index

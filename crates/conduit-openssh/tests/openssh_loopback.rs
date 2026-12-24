@@ -92,7 +92,10 @@ struct Node {
 }
 
 async fn spawn_node(allowed_key: Option<PublicKey>) -> Node {
-    let (host_key, _) = generate_key(KeyGenAlgorithm::Ed25519).unwrap();
+    spawn_node_with(generate_key(KeyGenAlgorithm::Ed25519).unwrap().0, allowed_key).await
+}
+
+async fn spawn_node_with(host_key: PrivateKey, allowed_key: Option<PublicKey>) -> Node {
     let public = host_key.public_key().clone();
     let mut config = server::Config::default();
     config.keys = vec![host_key];
@@ -197,9 +200,20 @@ fn pin_all(nodes: &[&Node]) -> KnownHostsStore {
     store
 }
 
+/// A loopback port with nothing listening on it.
+///
+/// Counts up through a range that no system assigns ports from by itself, so a test running at the
+/// same time can't be handed this port, as it could after binding `:0` and releasing it.
 async fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+    use std::sync::atomic::AtomicU16;
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = (std::process::id() % 1000) as u16;
+    loop {
+        let port = 29_000 + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % 1_000;
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_ok() {
+            return port;
+        }
+    }
 }
 
 async fn options(hops: Vec<SupervisorHop>, known_hosts: KnownHostsStore) -> SupervisorOptions {
@@ -267,6 +281,24 @@ async fn single_hop_key_auth_via_isolated_agent() {
     assert_socks_echo(supervisor.socks_addr(), echo).await;
     assert_eq!(node.state.key_accepts.load(Ordering::SeqCst), 1);
     assert_eq!(node.state.password_attempts.load(Ordering::SeqCst), 0);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rsa_key_and_rsa_host_key() {
+    let pem = include_str!("../../conduit-vault/tests/fixtures/rsa/openssh");
+    let mut key = conduit_vault::import_key(pem, None).unwrap().0;
+    // The server compares whole public keys, and the client never sends the comment.
+    key.set_comment("");
+    let key = Arc::new(key);
+    let node = spawn_node_with(PrivateKey::clone(&key), Some(key.public_key().clone())).await;
+    let echo = spawn_echo().await;
+    let hops = vec![key_hop(0, &node, &key)];
+    let supervisor = OpenSshSupervisor::start(options(hops, pin_all(&[&node])).await)
+        .await
+        .unwrap();
+    assert_socks_echo(supervisor.socks_addr(), echo).await;
+    assert_eq!(node.state.key_accepts.load(Ordering::SeqCst), 1);
     supervisor.shutdown().await;
 }
 

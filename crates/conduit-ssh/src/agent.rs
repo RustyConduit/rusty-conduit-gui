@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use russh::keys::signature::Signer;
+use russh::keys::ssh_key::private::KeypairData;
 use russh::keys::ssh_key::Signature;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use thiserror::Error;
@@ -25,7 +26,12 @@ pub enum MutationOp {
 #[derive(Debug, Clone)]
 pub enum AgentRequest {
     RequestIdentities,
-    Sign { key: PublicKey, data: Vec<u8> },
+    Sign {
+        key: PublicKey,
+        data: Vec<u8>,
+        /// The hash for an RSA signature. Other keys ignore it.
+        rsa_hash: Option<HashAlg>,
+    },
     Mutate(MutationOp),
 }
 
@@ -124,8 +130,14 @@ impl ScopedAgent {
             .collect()
     }
 
-    /// Signs `data` with an assigned key, reporting the attempt to the audit callback.
-    pub fn sign(&self, key: &PublicKey, data: &[u8]) -> Result<Signature, AgentError> {
+    /// Signs `data` with an assigned key, reporting the attempt to the audit callback. An RSA key
+    /// signs with `rsa_hash`; without one the signature would be SHA-1, which is refused.
+    pub fn sign(
+        &self,
+        key: &PublicKey,
+        data: &[u8],
+        rsa_hash: Option<HashAlg>,
+    ) -> Result<Signature, AgentError> {
         let key_sha256 = key.fingerprint(HashAlg::Sha256).to_string();
         let assigned = self
             .keys
@@ -143,11 +155,12 @@ impl ScopedAgent {
         }
 
         let assigned = assigned.ok_or(AgentError::KeyNotAssigned(key_sha256))?;
-        assigned
-            .key
-            .as_ref()
-            .try_sign(data)
-            .map_err(|_| AgentError::SignFailed)
+        let signature = match assigned.key.key_data() {
+            KeypairData::Rsa(_) if rsa_hash.is_none() => return Err(AgentError::SignFailed),
+            KeypairData::Rsa(keypair) => (keypair, rsa_hash).try_sign(data),
+            _ => assigned.key.as_ref().try_sign(data),
+        };
+        signature.map_err(|_| AgentError::SignFailed)
     }
 
     /// Audits a sign request refused because its key or framing could not be parsed.
@@ -169,7 +182,9 @@ impl ScopedAgent {
             AgentRequest::RequestIdentities => {
                 Ok(AgentResponse::Identities(self.list_identities()))
             }
-            AgentRequest::Sign { key, data } => self.sign(&key, &data).map(AgentResponse::Signature),
+            AgentRequest::Sign { key, data, rsa_hash } => {
+                self.sign(&key, &data, rsa_hash).map(AgentResponse::Signature)
+            }
             AgentRequest::Mutate(op) => Err(AgentError::ReadOnly(op)),
         }
     }
@@ -180,6 +195,7 @@ mod tests {
     use super::*;
     use conduit_vault::{generate_key, KeyGenAlgorithm};
     use russh::keys::signature::Verifier;
+    use russh::keys::Algorithm;
     use std::sync::Mutex;
 
     fn key(algo: KeyGenAlgorithm) -> Arc<PrivateKey> {
@@ -202,10 +218,26 @@ mod tests {
         for algo in [KeyGenAlgorithm::Ed25519, KeyGenAlgorithm::EcdsaP256] {
             let k = key(algo);
             let agent = ScopedAgent::seal("hop", [(k.clone(), String::new())], None);
-            let sig = agent.sign(k.public_key(), b"payload").unwrap();
+            let sig = agent.sign(k.public_key(), b"payload", None).unwrap();
             k.public_key().key_data().verify(b"payload", &sig).unwrap();
             assert!(k.public_key().key_data().verify(b"tampered", &sig).is_err());
         }
+    }
+
+    #[test]
+    fn rsa_keys_sign_with_the_requested_hash_but_never_sha1() {
+        let pem = include_str!("../../conduit-vault/tests/fixtures/rsa/openssh");
+        let k = Arc::new(conduit_vault::import_key(pem, None).unwrap().0);
+        let agent = ScopedAgent::seal("hop", [(k.clone(), String::new())], None);
+        for hash in [HashAlg::Sha256, HashAlg::Sha512] {
+            let sig = agent.sign(k.public_key(), b"payload", Some(hash)).unwrap();
+            assert_eq!(sig.algorithm(), Algorithm::Rsa { hash: Some(hash) });
+            k.public_key().key_data().verify(b"payload", &sig).unwrap();
+        }
+        assert_eq!(
+            agent.sign(k.public_key(), b"payload", None).unwrap_err(),
+            AgentError::SignFailed
+        );
     }
 
     #[test]
@@ -217,7 +249,7 @@ mod tests {
         );
         let other = key(KeyGenAlgorithm::Ed25519);
         assert!(matches!(
-            agent.sign(other.public_key(), b"x"),
+            agent.sign(other.public_key(), b"x", None),
             Err(AgentError::KeyNotAssigned(_))
         ));
     }
@@ -255,6 +287,7 @@ mod tests {
         let request = AgentRequest::Sign {
             key: k.public_key().clone(),
             data: b"data".to_vec(),
+            rsa_hash: None,
         };
         assert!(matches!(
             agent.handle(request),
@@ -272,8 +305,8 @@ mod tests {
         let other = key(KeyGenAlgorithm::Ed25519);
         let agent = ScopedAgent::seal("hop", [(k.clone(), String::new())], Some(audit));
 
-        agent.sign(k.public_key(), b"12345").unwrap();
-        agent.sign(other.public_key(), b"123").unwrap_err();
+        agent.sign(k.public_key(), b"12345", None).unwrap();
+        agent.sign(other.public_key(), b"123", None).unwrap_err();
 
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);

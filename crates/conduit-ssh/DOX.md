@@ -13,6 +13,7 @@ Owns everything under `crates/conduit-ssh/`. Inherits all root DOX rules and add
 - Each hop authenticates end to end; private keys never reach a jump host. Each credential is tried at most once per attempt (lockout protection).
 - Host keys are checked only against the app-owned `KnownHostsStore`; nothing here writes a pin — trust comes only from a recorded user approval.
 - The client handler denies all server-initiated channels except allowlisted `forwarded-tcpip`; agent forwarding is always refused.
+- RSA uses SHA-2 only: SHA-1 (`ssh-rsa`) signatures are never offered, accepted, or made, for host keys, logins, and the agent alike.
 - The scoped agent is read-only (list and sign only); no code path adds, removes, or exports keys.
 - A hop carried inside another hop's channel must run over `src/nested.rs`'s `NestedTransport`, never the raw `ChannelStream`: a `russh` session loop that waits on the outer channel's window deadlocks the chain under sustained upload (`tests/upload_burst.rs`).
 - Errors are classified in `src/error.rs` so the runtime can tell retry from stop; keep that classification when adding failures.
