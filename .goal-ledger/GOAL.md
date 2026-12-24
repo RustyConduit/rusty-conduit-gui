@@ -4,9 +4,9 @@
 - Goal ID: 20261224-dependency-refresh
 - Outcome: The app builds on current stable dependencies and engine v0.8.1, CI uses Node.js 26 LTS and current actions, Linux packages are built in an Ubuntu 22.04 container instead of the retiring ubuntu-22.04 runners, and vaults, key backups, and keyring entries from v1.1.3 keep working.
 - Done when: the Full verification command exits 0, pull request CI is green on Linux, macOS, and Windows without Node.js 20 warnings, and crates/conduit-vault/tests/format_compat.rs passes with its v1.1.3 fixtures unchanged.
-- Goal status: executing
+- Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0005
+- Last completed phase: phase-0006
 
 ## Execution
 - Execution mode: delegated
@@ -29,20 +29,20 @@
 - [done] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [done] phase-0004 — Update the vault's encryption libraries
 - [done] phase-0005 — Move CI to Node.js 26 LTS and current actions
-- [ongoing] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
+- [done] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0006 in progress (planner)
+- Current position: completed
 - Next role: planner
-- Next action: finish phase-0006
-- Last verified evidence: phase-0004: 677 tests pass; vault files open in both directions between v1.1.3 and this branch
+- Next action: none
+- Last verified evidence: release dry run and pull request CI green at d667127
 - Blockers: none
 
 ## Review
-- Reviewed by: none
-- Verification result: none
-- Diff reviewed: none
-- Findings: none
+- Reviewed by: planner (Claude Opus 5.6), 2026-12-24
+- Verification result: each part of Full verification passed: workspace clippy, 677 tests on macOS and 689 on Linux, leak scan, crypto check, release config check, UI check, tests, and build; the IPC fixture check ran in pull request CI
+- Diff reviewed: 38953b1..HEAD by phase, read in full except lock files and the generated src-tauri/ui/dist
+- Findings: held back: svelte 5.61, typescript 6.0. Not tested by hand: the app window, the menu bar icon, and a Tunnel to a real server through the new build
 
 ## Log
 - created ledger with 6 phases; replaces the completed ledger 20261201-sidebar-ux (kept in Git history)
@@ -63,3 +63,5 @@
 - planner completed phase-0004; delegated phase-0005
 - phase-0005 escalated at Verify: sub-tasks 1 to 3 done, two actionlint findings already exist on the baseline
 - planner closed phase-0005 and started phase-0006
+- planner completed phase-0006 and Gate D passed
+- accepted under the approval the user gave on 2026-12-24 (merge by the planner once CI and review pass)
