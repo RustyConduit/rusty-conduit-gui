@@ -25,18 +25,18 @@
 
 ## Phases
 - [done] phase-0001 — Lock the vault and backup file formats
-- [ongoing] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
+- [needs-human — reason: `npm run check` fails with 105 Svelte deprecation warnings since svelte 5.62.0, and clippy fails on Tauri 2.13's deprecated `icon_as_template` (src-tauri/src/tray_tauri.rs:148); both fixes need source files outside Scope. Decide: (a) hold svelte at ~5.61.1 or migrate 24 .svelte files; (b) add tray_tauri.rs to Scope, and say switch to `icon_templated` or allow(deprecated); (c) add src-tauri/ui/dist to Scope, since Verify rebuilds it; (d) accept typescript 6.0.3 instead of 7.1.2] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 - [todo] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [todo] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0002 executing
-- Next role: executor
-- Next action: finish phase-0002
+- Current position: phase-0002 blocked on sub-task 3
+- Next role: planner
+- Next action: resolve phase-0002 blocker
 - Last verified evidence: format_compat passes on the baseline, 4 of 4
-- Blockers: none
+- Blockers: `npm run check` fails with 105 Svelte deprecation warnings since svelte 5.62.0, and clippy fails on Tauri 2.13's deprecated `icon_as_template` (src-tauri/src/tray_tauri.rs:148); both fixes need source files outside Scope. Decide: (a) hold svelte at ~5.61.1 or migrate 24 .svelte files; (b) add tray_tauri.rs to Scope, and say switch to `icon_templated` or allow(deprecated); (c) add src-tauri/ui/dist to Scope, since Verify rebuilds it; (d) accept typescript 6.0.3 instead of 7.1.2
 
 ## Review
 - Reviewed by: none
@@ -51,3 +51,4 @@
 - planner completed phase-0001
 - engine v0.8.1 tagged at 9aa1a7d396cfbcc099c7ee041b433ae2ecdf973a
 - delegated phase-0002
+- phase-0002 escalated: Svelte and Tauri deprecations need out-of-scope source changes

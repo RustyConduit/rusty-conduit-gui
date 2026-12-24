@@ -9,7 +9,7 @@ Website: [rustyconduit.lazyway.io](https://rustyconduit.lazyway.io/), with guide
 > with care, but nothing here is promised to be production-ready, and the proxies have **no
 > inbound authentication**. Keep them on loopback or a private network you control.
 
-Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace that embeds the shared [`rusty-conduit-engine`](https://github.com/RustyConduit/rusty-conduit-engine) (pinned to its `v0.8.0` tag). It replaces the earlier **Rusty Conduit (SSH)** app (`rusty-conduit-ssh-gui` `v0.1.0`); see [Upgrading from v0.1.0](docs/RELEASING.md#8-upgrading-from-v010-rusty-conduit-ssh-gui).
+Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace that embeds the shared [`rusty-conduit-engine`](https://github.com/RustyConduit/rusty-conduit-engine) (pinned to its `v0.8.1` tag). It replaces the earlier **Rusty Conduit (SSH)** app (`rusty-conduit-ssh-gui` `v0.1.0`); see [Upgrading from v0.1.0](docs/RELEASING.md#8-upgrading-from-v010-rusty-conduit-ssh-gui).
 
 ## Features
 
@@ -50,7 +50,7 @@ Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace 
     librsvg2-dev patchelf libdbus-1-dev libgtk-3-dev
   ```
 
-`Cargo.toml` pulls `rusty-conduit-engine` by tag (`tag = "v0.8.0"`), so no sibling checkout is needed. Cargo fetches it on the first build. If Cargo's built-in Git client fails (for example behind a proxy), set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+`Cargo.toml` pulls `rusty-conduit-engine` by tag (`tag = "v0.8.1"`), so no sibling checkout is needed. Cargo fetches it on the first build. If Cargo's built-in Git client fails (for example behind a proxy), set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
 ## Development
 

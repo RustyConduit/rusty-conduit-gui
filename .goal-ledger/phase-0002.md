@@ -1,6 +1,6 @@
 # phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 
-- Status: ongoing
+- Status: needs-human — reason: `npm run check` fails with 105 Svelte deprecation warnings since svelte 5.62.0, and clippy fails on Tauri 2.13's deprecated `icon_as_template` (src-tauri/src/tray_tauri.rs:148); both fixes need source files outside Scope. Decide: (a) hold svelte at ~5.61.1 or migrate 24 .svelte files; (b) add tray_tauri.rs to Scope, and say switch to `icon_templated` or allow(deprecated); (c) add src-tauri/ui/dist to Scope, since Verify rebuilds it; (d) accept typescript 6.0.3 instead of 7.1.2
 - Owner: executor
 - Depends on: phase-0001
 - Goal: Everything that updates without a new major is current, on engine v0.8.1.
@@ -17,9 +17,9 @@ The @tauri-apps npm packages must match the Tauri crates' minor versions.
 - Out: versions of russh, notify, windows-sys, zbus, keyring stores, argon2, chacha20poly1305, rand; the app version; crates/conduit-vault/tests/fixtures/
 
 ## Sub-tasks
-1. [ongoing] Pin rusty-conduit-engine to v0.8.1 and update every line that names v0.8.0 as the pin — done when: `git grep -n 'v0\.8\.0' -- ':!.goal-ledger' ':!*lock*'` finds nothing that means the engine
-2. [todo] Set base64 to 0.23 and run `cargo update` — done when: `cargo update --dry-run --verbose` lists only the crates this phase leaves out, and what they hold back
-3. [todo] In src-tauri/ui run `npm update`, move dev dependencies to their latest stable major where peers allow it, and keep the lock file in step — done when: `npm outdated` lists only packages Evidence explains
+1. [done] Pin rusty-conduit-engine to v0.8.1 and update every line that names v0.8.0 as the pin — done when: `git grep -n 'v0\.8\.0' -- ':!.goal-ledger' ':!*lock*'` finds nothing that means the engine
+2. [done] Set base64 to 0.23 and run `cargo update` — done when: `cargo update --dry-run --verbose` lists only the crates this phase leaves out, and what they hold back
+3. [ongoing] In src-tauri/ui run `npm update`, move dev dependencies to their latest stable major where peers allow it, and keep the lock file in step — done when: `npm outdated` lists only packages Evidence explains
 4. [todo] Handle deprecation warnings: rustls marks `rustls::crypto::ring::default_provider` as deprecated since 0.23.48. If this repo calls it, use `#[allow(deprecated)]` on the smallest item with the comment "`ring` is kept on purpose (pure-Rust crypto, no aws-lc)" — done when: clippy passes with -D warnings
 
 ## Verify
@@ -33,6 +33,19 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 
 ## Log
 - (append-only, one line per event)
+- sub-task 1: engine pinned to v0.8.1; updated Cargo.toml, DOX.md, README.md, docs/RELEASING.md, ci.yml, release.yml; ui/dist rebuilt because the About view embeds the tag
+- sub-task 2: base64 0.23 and `cargo update`; no source change made for base64
+- sub-task 3: `npm update`, @tauri-apps/cli 2.13.1 (exact), typescript ~6.0; `npm run check` failed with TypeScript 7.1.2 (attempt 1) and with 6.0.3 (attempt 2, Svelte deprecation warnings); stopped
+- Verify's Rust commands run early as a diagnostic; sub-task 4 not started, no source file changed
+- escalated on sub-task 3; ui/dist is rebuilt in the worktree but not committed, because it is outside Scope
 
 ## Evidence
 - (append-only: command → observed result)
+- sub-task 1: `git grep -n 'v0\.8\.0' -- ':!.goal-ledger' ':!*lock*'` → no match; Cargo.lock has the engine at 9aa1a7d396cfbcc099c7ee041b433ae2ecdf973a, the commit GOAL.md records
+- sub-task 2: `cargo update --dry-run --verbose` → 0 to update; behind latest: argon2, chacha20poly1305, notify, rand, russh, windows-sys, zbus, zbus-secret-service-keyring-store (left out by Scope); ssh-key (russh 0.65.4 pins =0.7.0-rc.12); generic-array (crypto-common 0.1.7 pins =0.14.7, from the old aead/block-buffer/inout); target-lexicon 0.13.5 (NOT held by a left-out crate: cfg-expr 0.20.11 pins =0.13.5, from system-deps under Tauri's Linux libraries; `--precise 0.13.6` is refused)
+- sub-task 3: `npm outdated` → only typescript 6.0.3 (latest 7.1.2). TypeScript 7 makes svelte-check 4.8.2 stop unless tsconfig.json gains "contentMappers" and @sveltejs/ts-content-mapper is added; tsconfig.json is not in Scope and svelte-check calls this support experimental
+- sub-task 3: `npm run check` → exit 1, 0 errors, 105 warnings in 24 files (63 const_tag_deprecated, 34 class_directive_deprecated, 8 action_deprecated); `npm test` → 104 of 104 pass; `npm run build` → exit 0
+- sub-task 3 probe in a scratch copy, same lock except svelte: 5.59.1, 5.60.2, 5.61.1 → check exit 0, 0 warnings; 5.62.0, 5.63.0 → exit 1, 105 warnings
+- diagnostic: `cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings` → exit 101, two errors: rustls ring::default_provider at crates/conduit-runtime/tests/e2e_tunnels.rs:766 (expected, sub-task 4) and tauri icon_as_template at src-tauri/src/tray_tauri.rs:148; the same command with `-A deprecated` → exit 0
+- diagnostic: `cargo test --workspace --locked --no-fail-fast` → exit 0, no failures; `cargo test -p rusty-conduit-gui --test secret_leak_scan --locked` → 6 passed; `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK; vault fixtures unchanged
+- `python3 scripts/validate-release-config.py` (not in this phase's Verify) → exit 1, PyYAML is not installed for /usr/bin/python3; it is in the goal's Full verification
