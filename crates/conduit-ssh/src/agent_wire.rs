@@ -5,7 +5,6 @@
 
 use std::io;
 
-use russh::keys::ssh_key::Algorithm;
 use russh::keys::{HashAlg, PublicKey};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -124,13 +123,11 @@ fn sign(agent: &ScopedAgent, payload: &[u8]) -> Vec<u8> {
     let request = AgentRequest::Sign {
         key,
         data: data.to_vec(),
+        rsa_hash: rsa_hash(flags),
     };
     let Ok(AgentResponse::Signature(signature)) = agent.handle(request) else {
         return failure();
     };
-    if !satisfies_rsa_flags(signature.algorithm(), flags) {
-        return failure();
-    }
     let Ok(encoded) = Vec::<u8>::try_from(signature) else {
         return failure();
     };
@@ -139,19 +136,15 @@ fn sign(agent: &ScopedAgent, payload: &[u8]) -> Vec<u8> {
     frame(&body)
 }
 
-/// An RSA signature must use the hash the client asked for, or the server would reject it.
-fn satisfies_rsa_flags(algorithm: Algorithm, flags: u32) -> bool {
-    let Algorithm::Rsa { hash } = algorithm else {
-        return true;
-    };
-    let wanted = if flags & SSH_AGENT_RSA_SHA2_256 != 0 {
+/// The hash the client wants for an RSA signature. `None` means SHA-1, which the agent refuses.
+fn rsa_hash(flags: u32) -> Option<HashAlg> {
+    if flags & SSH_AGENT_RSA_SHA2_256 != 0 {
         Some(HashAlg::Sha256)
     } else if flags & SSH_AGENT_RSA_SHA2_512 != 0 {
         Some(HashAlg::Sha512)
     } else {
         None
-    };
-    hash == wanted
+    }
 }
 
 fn parse_sign(payload: &[u8]) -> Option<(&[u8], &[u8], u32)> {
@@ -315,13 +308,10 @@ mod tests {
     }
 
     #[test]
-    fn rsa_signatures_must_match_the_requested_hash() {
-        let rsa = |hash| Algorithm::Rsa { hash };
-        assert!(satisfies_rsa_flags(rsa(Some(HashAlg::Sha512)), 4));
-        assert!(satisfies_rsa_flags(rsa(Some(HashAlg::Sha256)), 2));
-        assert!(!satisfies_rsa_flags(rsa(Some(HashAlg::Sha512)), 2));
-        assert!(!satisfies_rsa_flags(rsa(Some(HashAlg::Sha512)), 0));
-        assert!(satisfies_rsa_flags(Algorithm::Ed25519, 2));
+    fn rsa_hash_follows_the_request_flags() {
+        assert_eq!(rsa_hash(2), Some(HashAlg::Sha256));
+        assert_eq!(rsa_hash(4), Some(HashAlg::Sha512));
+        assert_eq!(rsa_hash(0), None);
     }
 
     #[tokio::test]

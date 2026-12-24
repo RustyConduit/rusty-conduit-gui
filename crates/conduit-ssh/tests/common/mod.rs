@@ -1,6 +1,6 @@
 //! In-process `russh` server and helpers. No external `sshd`, network, or `~/.ssh` access.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use conduit_core::{HostKeyLookup, HostKeyRecord, KnownHostsStore, Timestamp};
 use conduit_ssh::{ChainOptions, ChannelPolicy, HopAuth, HopSpec, HostKeyVerifier, IpPreference};
 use conduit_vault::{generate_key, KeyGenAlgorithm};
-use russh::keys::{HashAlg, PrivateKey, PublicKey};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKey};
 use russh::server::{self, Auth, Response};
 use russh::{Channel, ChannelId, ChannelOpenFailure};
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
@@ -262,10 +262,21 @@ impl Node {
 }
 
 pub async fn spawn_node(allowed_key: Option<PublicKey>) -> Node {
-    let (host_key, _) = generate_key(KeyGenAlgorithm::Ed25519).unwrap();
+    spawn_node_with(generate_key(KeyGenAlgorithm::Ed25519).unwrap().0, None, allowed_key).await
+}
+
+/// `key_algorithms` replaces the host-key signature algorithms the server offers.
+pub async fn spawn_node_with(
+    host_key: PrivateKey,
+    key_algorithms: Option<Vec<Algorithm>>,
+    allowed_key: Option<PublicKey>,
+) -> Node {
     let public = host_key.public_key().clone();
     let mut config = server::Config::default();
     config.keys = vec![host_key];
+    if let Some(algorithms) = key_algorithms {
+        config.preferred.key = algorithms.into();
+    }
     config.auth_rejection_time = Duration::from_millis(1);
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     let config = Arc::new(config);
@@ -298,6 +309,15 @@ pub async fn spawn_node(allowed_key: Option<PublicKey>) -> Node {
 
 pub fn new_user_key() -> PrivateKey {
     generate_key(KeyGenAlgorithm::Ed25519).unwrap().0
+}
+
+/// The throwaway RSA key of `conduit-vault`'s import tests.
+pub fn rsa_key() -> PrivateKey {
+    let pem = include_str!("../../../conduit-vault/tests/fixtures/rsa/openssh");
+    let mut key = conduit_vault::import_key(pem, None).unwrap().0;
+    // The server compares whole public keys, and the client never sends the comment.
+    key.set_comment("");
+    key
 }
 
 pub fn key_auth(key: &PrivateKey) -> HopAuth {
@@ -406,12 +426,20 @@ pub async fn spawn_origin(body: Vec<u8>) -> u16 {
     port
 }
 
-/// Reserves a loopback port number for a listener the SSH server will bind.
+/// A loopback port with nothing listening on it.
+///
+/// Counts up through a range that no system assigns ports from by itself, so a test running at the
+/// same time can't be handed this port, as it could after binding `:0` and releasing it.
 pub async fn free_port() -> u16 {
-    let listener = TcpListener::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-        .await
-        .unwrap();
-    listener.local_addr().unwrap().port()
+    use std::sync::atomic::AtomicU16;
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = (std::process::id() % 1000) as u16;
+    loop {
+        let port = 28_000 + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % 1_000;
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Sends an HTTP proxy `GET` and returns `(status_line, body)`.

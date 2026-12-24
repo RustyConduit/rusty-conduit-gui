@@ -15,7 +15,7 @@ use conduit_ssh::{
     connect_chain, reverse_policy, AtomicStats, HopAuth, HopSpec, KeyboardAnswer, RemoteForward, ReverseRelay,
     RusshDialer, SshChain, SshError, StatsDialer,
 };
-use russh::keys::PrivateKey;
+use russh::keys::{Algorithm, HashAlg, PrivateKey};
 use rusty_conduit_engine::logging::{AccessLogConfig, AccessLogger, LogFormat, LogLevel, Logger};
 use rusty_conduit_engine::routing::{
     OneOrMany, ProfileConfig, ProfileType, RoutingInput, RoutingState,
@@ -302,6 +302,37 @@ async fn keyboard_interactive_hop_carries_traffic() {
     let dialer = RusshDialer::with_chain(chain);
     let stream = dialer.connect("127.0.0.1", echo, DIAL_TIMEOUT).await.unwrap();
     assert_eq!(stream_roundtrip(stream, b"kbd").await, b"kbd");
+}
+
+#[tokio::test]
+async fn rsa_key_and_rsa_host_key_carry_traffic() {
+    let key = rsa_key();
+    for hash in [HashAlg::Sha512, HashAlg::Sha256] {
+        let offered = vec![Algorithm::Rsa { hash: Some(hash) }];
+        let node = spawn_node_with(rsa_key(), Some(offered), Some(key.public_key().clone())).await;
+        let hops = vec![spec(0, &node, vec![key_auth(&key)])];
+        let chain = connect_chain(&hops, &pin_all(&[&node]), &options(), None)
+            .await
+            .unwrap_or_else(|e| panic!("{hash}: {e}"));
+        assert_eq!(node.state.key_attempts.load(Ordering::SeqCst), 1);
+
+        let echo = spawn_echo().await;
+        let dialer = RusshDialer::with_chain(chain);
+        let stream = dialer.connect("127.0.0.1", echo, DIAL_TIMEOUT).await.unwrap();
+        assert_eq!(stream_roundtrip(stream, b"rsa").await, b"rsa");
+    }
+}
+
+/// SHA-1 signatures can be forged, so a server that has nothing better is refused.
+#[tokio::test]
+async fn sha1_rsa_host_key_is_refused() {
+    let offered = vec![Algorithm::Rsa { hash: None }];
+    let node = spawn_node_with(rsa_key(), Some(offered), None).await;
+    let hops = vec![spec(0, &node, vec![password_auth(PASSWORD)])];
+    connect_chain(&hops, &pin_all(&[&node]), &options(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(node.state.password_attempts.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

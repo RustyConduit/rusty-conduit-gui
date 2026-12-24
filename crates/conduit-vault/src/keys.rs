@@ -2,7 +2,7 @@
 //!
 //! Keys are stored inside `vault.bin` like every other secret (wrapped by the random DEK), but they
 //! carry structured metadata. To keep a single, well-understood wire format, every key — whether it
-//! was imported from OpenSSH/PEM/PKCS#8 or generated in-app — is normalized to an unencrypted
+//! was imported from OpenSSH/PEM/PKCS#8/PuTTY or generated in-app — is normalized to an unencrypted
 //! OpenSSH private key before storage. The vault's own envelope encryption then protects it.
 //!
 //! Import verifies a passphrase on encrypted keys (OpenSSH `bcrypt`/AES, or PKCS#5) and rejects a
@@ -20,7 +20,7 @@ use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey};
 use russh::keys::ssh_key::LineEnding;
 use thiserror::Error;
 
-use pkcs8::DecodePrivateKey;
+use pkcs8::{pkcs5, DecodePrivateKey};
 
 use crate::crypto::{
     decrypt_record, derive_master_key, encrypt_record, fill_random, Dek, Argon2Params,
@@ -163,7 +163,8 @@ pub fn generate_key(algo: KeyGenAlgorithm) -> Result<(PrivateKey, KeyInfo), Vaul
     Ok((key, info))
 }
 
-/// Import a private key from OpenSSH, traditional PEM (SEC1), or PKCS#8/PKCS#5 form.
+/// Import a private key from OpenSSH, traditional PEM (SEC1 or PKCS#1), PKCS#8/PKCS#5, or PuTTY
+/// form.
 ///
 /// If the key is encrypted, `passphrase` must be supplied and is verified; a wrong passphrase
 /// yields [`VaultError::Key`]. The returned key is the decrypted, normalized OpenSSH private key,
@@ -171,11 +172,17 @@ pub fn generate_key(algo: KeyGenAlgorithm) -> Result<(PrivateKey, KeyInfo), Vaul
 pub fn import_key(input: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey, KeyInfo), VaultError> {
     let trimmed = input.trim();
 
+    if trimmed.starts_with("PuTTY-User-Key-File-") {
+        return import_putty(trimmed, passphrase);
+    }
     if trimmed.contains("OPENSSH PRIVATE KEY") {
         return import_openssh(trimmed, passphrase);
     }
     if trimmed.contains("EC PRIVATE KEY") {
         return import_sec1(trimmed);
+    }
+    if trimmed.contains("RSA PRIVATE KEY") {
+        return import_pkcs1(trimmed, passphrase);
     }
     // `BEGIN PRIVATE KEY` (PKCS#8, unencrypted) or `BEGIN ENCRYPTED PRIVATE KEY` (PKCS#5).
     if trimmed.contains("PRIVATE KEY") {
@@ -183,7 +190,7 @@ pub fn import_key(input: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey,
     }
 
     Err(VaultError::Key {
-        reason: "unrecognized key format (expected OpenSSH, SEC1, or PKCS#8)".into(),
+        reason: "unrecognized key format (expected OpenSSH, PEM, PKCS#8, or PuTTY)".into(),
     })
 }
 
@@ -213,13 +220,68 @@ fn import_sec1(pem: &str) -> Result<(PrivateKey, KeyInfo), VaultError> {
     build_ecdsa_key(&sk)
 }
 
+/// The passphrase as text, which is how PuTTY and traditional PEM keys use it.
+fn passphrase_text(passphrase: Option<&[u8]>) -> Result<&str, KeyError> {
+    let bytes = passphrase.ok_or(KeyError::PassphraseRequired)?;
+    std::str::from_utf8(bytes).map_err(|_| KeyError::WrongPassphrase)
+}
+
+fn unsupported_cipher(cipher: &str) -> KeyError {
+    KeyError::Parse {
+        reason: format!(
+            "this key is encrypted with {cipher}, which is not supported; \
+             convert it first with `ssh-keygen -p -f <file>`"
+        ),
+    }
+}
+
+/// Import a PuTTY key (`.ppk`). `ssh-key` caps the Argon2 cost that the file asks for.
+fn import_putty(text: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey, KeyInfo), VaultError> {
+    let key = if text.lines().any(|line| line.trim_end() == "Encryption: none") {
+        PrivateKey::from_ppk(text, None).map_err(|e| KeyError::Parse {
+            reason: format!("failed to parse PuTTY key: {e}"),
+        })?
+    } else {
+        // Its checksum covers the decrypted key, so a wrong passphrase fails here.
+        let pw = passphrase_text(passphrase)?;
+        PrivateKey::from_ppk(text, Some(pw.to_owned())).map_err(|_| KeyError::WrongPassphrase)?
+    };
+    let info = key_info(&key)?;
+    Ok((key, info))
+}
+
+/// Import a traditional RSA private key (`-----BEGIN RSA PRIVATE KEY-----`).
+fn import_pkcs1(pem: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey, KeyInfo), VaultError> {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
+
+    let Some(cipher) = pem.lines().find_map(|line| line.strip_prefix("DEK-Info: ")) else {
+        let key = rsa::PrivateKey::from_pkcs1_pem(pem).map_err(|e| KeyError::Parse {
+            reason: format!("failed to parse RSA key: {e}"),
+        })?;
+        return build_rsa_key(&key);
+    };
+    let cipher = cipher.split(',').next().unwrap_or_default();
+    if cipher != "AES-128-CBC" {
+        return Err(unsupported_cipher(cipher).into());
+    }
+    // This format has no checksum, so any failure most likely means a wrong passphrase.
+    let key = russh::keys::decode_secret_key(pem, Some(passphrase_text(passphrase)?))
+        .map_err(|_| KeyError::WrongPassphrase)?;
+    let info = key_info(&key)?;
+    Ok((key, info))
+}
+
 /// Import a PKCS#8 (`BEGIN PRIVATE KEY`) or PKCS#5 (`BEGIN ENCRYPTED PRIVATE KEY`) key.
 fn import_pkcs8(pem: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey, KeyInfo), VaultError> {
     let info = if pem.contains("ENCRYPTED PRIVATE KEY") {
         let pw = passphrase.ok_or(KeyError::PassphraseRequired)?;
         // PKCS#5 encrypted envelope: parse and decrypt in one step; a wrong passphrase fails.
-        pkcs8::PrivateKeyInfoOwned::from_pkcs8_encrypted_pem(pem, pw)
-            .map_err(|_| KeyError::WrongPassphrase)?
+        pkcs8::PrivateKeyInfoOwned::from_pkcs8_encrypted_pem(pem, pw).map_err(|e| match e {
+            pkcs8::Error::EncryptedPrivateKey(
+                pkcs5::Error::NoPbes1CryptSupport | pkcs5::Error::UnsupportedAlgorithm { .. },
+            ) => unsupported_cipher("an old cipher"),
+            _ => KeyError::WrongPassphrase,
+        })?
     } else {
         pkcs8::PrivateKeyInfoOwned::from_pkcs8_pem(pem).map_err(|e| KeyError::Parse {
             reason: format!("failed to parse PKCS#8 key: {e}"),
@@ -236,6 +298,7 @@ fn import_pkcs8_by_oid(
     match oid.as_str() {
         "1.3.101.112" => import_pkcs8_ed25519(info),
         "1.2.840.10045.2.1" => import_pkcs8_ecdsa(info),
+        "1.2.840.113549.1.1.1" => import_pkcs8_rsa(info),
         other => Err(VaultError::Key {
             reason: format!("unsupported PKCS#8 algorithm OID {other}"),
         }),
@@ -280,6 +343,31 @@ fn import_pkcs8_ecdsa(
         reason: format!("failed to parse SEC1 structure in PKCS#8 key: {e}"),
     })?;
     build_ecdsa_key(&sk)
+}
+
+/// Read the PKCS#1 structure embedded in a PKCS#8 RSA key.
+fn import_pkcs8_rsa(
+    info: &pkcs8::PrivateKeyInfoOwned,
+) -> Result<(PrivateKey, KeyInfo), VaultError> {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
+
+    let key = rsa::PrivateKey::from_pkcs1_der(info.private_key.as_bytes()).map_err(|e| KeyError::Parse {
+        reason: format!("failed to parse the RSA key in PKCS#8: {e}"),
+    })?;
+    build_rsa_key(&key)
+}
+
+/// Build an RSA private key, normalizing to OpenSSH.
+fn build_rsa_key(key: &rsa::PrivateKey) -> Result<(PrivateKey, KeyInfo), VaultError> {
+    use russh::keys::ssh_key::private::{KeypairData, RsaKeypair};
+
+    let key = RsaKeypair::try_from(key)
+        .and_then(|keypair| PrivateKey::new(KeypairData::Rsa(keypair), ""))
+        .map_err(|e| KeyError::Crypto {
+            reason: format!("failed to build RSA keypair: {e}"),
+        })?;
+    let info = key_info(&key)?;
+    Ok((key, info))
 }
 
 /// Build an ECDSA private key from a `p256::SecretKey`, normalizing to OpenSSH.
