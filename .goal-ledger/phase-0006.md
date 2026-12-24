@@ -1,6 +1,6 @@
 # phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: phase-0005
 - Goal: The Linux .deb, .rpm, and AppImage keep running on Ubuntu 22.04 and Debian 12 without the retiring runners.
@@ -20,7 +20,7 @@ release.yml has a workflow_dispatch dry run that publishes nothing: use it on th
 - Out: source code, package metadata, published file names
 
 ## Sub-tasks
-1. [todo] Move every ubuntu-22.04 job to ubuntu-26.04, in an ubuntu:22.04 container where it builds a shipped package — done when: no `runs-on` or `os:` names ubuntu-22.04
+1. [ongoing] Move every ubuntu-22.04 job to ubuntu-26.04, in an ubuntu:22.04 container where it builds a shipped package — done when: no `runs-on` or `os:` names ubuntu-22.04
 2. [todo] Check the newest glibc symbol of both packaged binaries against 2.35 in release.yml — done when: actionlint passes
 3. [todo] Run release.yml as a dry run on the goal branch and compare names and dependencies of the Linux packages with the v1.1.3 release — done when: the run is green and Evidence lists them
 

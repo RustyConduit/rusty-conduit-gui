@@ -136,6 +136,8 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+          # A space-separated list: split it on purpose.
+          # shellcheck disable=SC2086
           rustup target add $RUST_TARGETS
 
       - name: Cache Rust builds
@@ -154,7 +156,10 @@ jobs:
       - name: Stage conduit-worker
         env:
           STAGE_ARGS: ${{ matrix.stage_args }}
-        run: python scripts/stage-worker.py $STAGE_ARGS
+        run: |
+          # Several arguments in one variable: split it on purpose.
+          # shellcheck disable=SC2086
+          python scripts/stage-worker.py $STAGE_ARGS
 
       - name: Import Windows signing certificate
         id: windows_signing

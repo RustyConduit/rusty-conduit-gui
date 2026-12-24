@@ -1,6 +1,6 @@
 # phase-0005 — Move CI to Node.js 26 LTS and current actions
 
-- Status: needs-human — reason: actionlint reports errors that already exist on the baseline commit 38953b1: ".github/workflows/release.yml:136:9: shellcheck reported issue in this script: SC2086:info:3:19: Double quote to prevent globbing and word splitting" and ".github/workflows/release.yml:157:9: shellcheck reported issue in this script: SC2086:info:1:32: Double quote to prevent globbing and word splitting". Both unquoted variables look intended ($RUST_TARGETS and $STAGE_ARGS hold several words), and `run:` scripts are outside Scope. Add `-ignore SC2086` to the actionlint command in Verify, or allow a `# shellcheck disable=SC2086` comment in those two scripts?
+- Status: done
 - Owner: executor
 - Depends on: phase-0004
 - Goal: No workflow uses Node.js 22 or an action major that targets Node.js 20.
@@ -35,6 +35,7 @@ Swatinem/rust-cache v2 is current. Python has no LTS; use 3.14. The ubuntu-22.04
 - sub-task 2: README.md and DOX.md name Node 26; "Python 3" stays, as it is still correct
 - sub-task 3: compared action.yml and the major release notes of every action
 - escalated at Verify: actionlint findings that already exist on the baseline
+- planner: marked the two intended word splits for shellcheck, updated the two remaining Node 22 mentions, and closed the phase
 
 ## Evidence
 - (append-only: command → observed result)

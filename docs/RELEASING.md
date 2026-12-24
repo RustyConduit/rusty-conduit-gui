@@ -65,7 +65,7 @@ No sibling checkout is needed, locally or in CI. Cargo fetches that tag on the f
 
 Install the prerequisites:
 
-- Rust stable, Node 22, and Python 3
+- Rust stable, Node 26, and Python 3
 - Tauri CLI: `npm ci` in `src-tauri/ui` installs it (`@tauri-apps/cli`, pinned to an exact version in `package.json`) as `src-tauri/ui/node_modules/.bin/tauri`
 - On Debian or Ubuntu:
 
