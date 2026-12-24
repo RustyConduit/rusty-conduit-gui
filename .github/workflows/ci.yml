@@ -47,7 +47,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Linux is built and tested on the oldest system the packages support, as release.yml builds
     # them. Empty on macOS and Windows, which means no container.
-    container: ${{ matrix.os == 'ubuntu-26.04' && 'ubuntu:22.04' || '' }}
+    container:
+      image: ${{ matrix.os == 'ubuntu-26.04' && 'ubuntu:22.04' || '' }}
+      # GitHub's first process in a container never reaps orphans. The orphan guard's test needs a
+      # killed child to disappear, as it does under a real init.
+      options: --init
     strategy:
       fail-fast: false
       matrix:
