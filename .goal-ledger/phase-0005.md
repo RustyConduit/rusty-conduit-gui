@@ -1,6 +1,6 @@
 # phase-0005 — Move CI to Node.js 26 LTS and current actions
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0004
 - Goal: No workflow uses Node.js 22 or an action major that targets Node.js 20.
@@ -16,7 +16,7 @@ Swatinem/rust-cache v2 is current. Python has no LTS; use 3.14. The ubuntu-22.04
 - Out: `runs-on` and `os:` values, `run:` scripts, everything else
 
 ## Sub-tasks
-1. [todo] Move the actions to the majors above, node-version to 26, and python-version to 3.14 in both workflows — done when: `git diff` shows only `uses:`, `node-version`, and `python-version` lines in them
+1. [ongoing] Move the actions to the majors above, node-version to 26, and python-version to 3.14 in both workflows — done when: `git diff` shows only `uses:`, `node-version`, and `python-version` lines in them
 2. [todo] Update README.md and DOX.md where they name Node 22 or Python as a requirement — done when: `git grep -n 'Node 22\|Node.js 22' -- README.md DOX.md` finds nothing
 3. [todo] Record in Evidence any breaking change in those majors that touches an input used here, artifact names and paths above all — done when: Evidence has one line per action
 

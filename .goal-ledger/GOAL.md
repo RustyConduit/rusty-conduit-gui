@@ -28,13 +28,13 @@
 - [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 - [done] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [done] phase-0004 — Update the vault's encryption libraries
-- [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
+- [ongoing] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0005 delegated
+- Current position: phase-0005 executing
 - Next role: executor
-- Next action: execute phase-0005
+- Next action: finish phase-0005
 - Last verified evidence: phase-0004: 677 tests pass; vault files open in both directions between v1.1.3 and this branch
 - Blockers: none
 
