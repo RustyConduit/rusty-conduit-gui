@@ -26,17 +26,17 @@
 ## Phases
 - [done] phase-0001 — Lock the vault and backup file formats
 - [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
-- [ongoing] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
+- [needs-human — reason: three listed conditions apply. (1) russh 0.67.1 changelog: "`diffie-hellman-group15-sha512`, `group16-sha512`, `group17-sha512` and `group18-sha512` are removed from the default key exchange list", and 0.66.0 puts AES, ECDSA, DH, ML-KEM and key encryption behind crate features that our `default-features = false, features = ring` turns off: which features to enable, and re-add groups 15-18 through `Preferred` or accept the loss? (2) russh 0.67.1 host keys: "`client::Handler::check_server_key` now runs only for the first key exchange", later rekeys call `check_server_key_rekey`, whose default accepts only the unchanged key: accept the default, or also run our pin check there? (3) the Linux type check in Verify stops in ring's build script, `failed to find tool "x86_64-linux-gnu-gcc"`: install a cross compiler, or rely on pull request CI for Linux?] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [todo] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0003 executing
-- Next role: executor
-- Next action: finish phase-0003
+- Current position: phase-0003 blocked on sub-task 2
+- Next role: planner
+- Next action: resolve phase-0003 blocker
 - Last verified evidence: phase-0002 Verify chain exits 0 on macOS
-- Blockers: none
+- Blockers: three listed conditions apply. (1) russh 0.67.1 changelog: "`diffie-hellman-group15-sha512`, `group16-sha512`, `group17-sha512` and `group18-sha512` are removed from the default key exchange list", and 0.66.0 puts AES, ECDSA, DH, ML-KEM and key encryption behind crate features that our `default-features = false, features = ring` turns off: which features to enable, and re-add groups 15-18 through `Preferred` or accept the loss? (2) russh 0.67.1 host keys: "`client::Handler::check_server_key` now runs only for the first key exchange", later rekeys call `check_server_key_rekey`, whose default accepts only the unchanged key: accept the default, or also run our pin check there? (3) the Linux type check in Verify stops in ring's build script, `failed to find tool "x86_64-linux-gnu-gcc"`: install a cross compiler, or rely on pull request CI for Linux?
 
 ## Review
 - Reviewed by: none
@@ -55,3 +55,4 @@
 - planner answered the phase-0002 escalation: svelte held at 5.61 and typescript at 6.0, tray code unchanged apart from a lint exception, ui/dist committed; the svelte hold is to be named to the user
 - executor completed phase-0002; Verify exits 0
 - planner verified phase-0002 (diff and evidence read), pushed the branch and opened a draft pull request so that CI compiles Linux and Windows early; delegated phase-0003
+- phase-0003 escalated after sub-task 1: russh default algorithms and host-key checks changed, and the Linux type check cannot run on this Mac

@@ -28,7 +28,7 @@ toml = "1.2"
 tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 # conduit-runtime: External TOML link mode follows the linked file with OS file events.
-notify = "6"
+notify = "9"
 
 # conduit-vault: envelope encryption, key management, and keyring.
 chacha20poly1305 = { version = "0.10", features = ["alloc"] }

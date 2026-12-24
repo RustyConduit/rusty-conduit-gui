@@ -1,6 +1,6 @@
 # phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 
-- Status: ongoing
+- Status: needs-human — reason: three listed conditions apply. (1) russh 0.67.1 changelog: "`diffie-hellman-group15-sha512`, `group16-sha512`, `group17-sha512` and `group18-sha512` are removed from the default key exchange list", and 0.66.0 puts AES, ECDSA, DH, ML-KEM and key encryption behind crate features that our `default-features = false, features = ring` turns off: which features to enable, and re-add groups 15-18 through `Preferred` or accept the loss? (2) russh 0.67.1 host keys: "`client::Handler::check_server_key` now runs only for the first key exchange", later rekeys call `check_server_key_rekey`, whose default accepts only the unchanged key: accept the default, or also run our pin check there? (3) the Linux type check in Verify stops in ring's build script, `failed to find tool "x86_64-linux-gnu-gcc"`: install a cross compiler, or rely on pull request CI for Linux?
 - Owner: executor
 - Depends on: phase-0002
 - Goal: russh, notify, windows-sys, zbus, and the keyring stores are at their latest stable versions with unchanged behaviour.
@@ -18,8 +18,8 @@ Windows and Linux code does not compile on this Mac by default. Type-check it wi
 - Out: crates/conduit-vault/src/crypto.rs, crates/conduit-vault/src/store.rs, crates/conduit-vault/tests/, versions of argon2, chacha20poly1305, rand, the UI
 
 ## Sub-tasks
-1. [ongoing] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
-2. [todo] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
+1. [done] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
+2. [ongoing] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
 3. [todo] Update windows-sys to 0.101 in the root and in crates/conduit-runtime/Cargo.toml — done when: the Windows type check in Verify passes
 4. [todo] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both, and the Linux type check in Verify passes
 
@@ -35,6 +35,22 @@ cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --w
 
 ## Log
 - (append-only, one line per event)
+- sub-task 1: notify 6 to 9.0.1 in Cargo.toml and Cargo.lock; no source change needed
+- sub-task 2: read the russh 0.65.4 to 0.67.1 release notes and sources before changing the version; two entries match "Escalate when", so russh was not updated
+- tried both cross type checks early on the current tree; Linux cannot run on this Mac; escalated. Sub-tasks 3 and 4 not started; the keyring store sources were compared read-only
 
 ## Evidence
 - (append-only: command → observed result)
+- sub-task 1: `cargo test -p conduit-runtime --locked` → exit 0 (87 unit tests, and 9 + 9 + 8 integration tests); the toml_watcher tests repeated 3 times → 7 passed each time
+- sub-task 1, events: toml_watcher.rs skips only `Access` events and otherwise matches file names, so the kinds notify 9 renames for polling (Create/Remove as File/Folder, content change as Data) still count; 9.0 keeps event paths in the form of the watched path, and only file names are compared
+- sub-task 2, algorithms: 0.66.0 (#849) optional algorithms are crate features: cipher-aes-cbc/ctr/gcm, kex-dh, kex-ecdh, kex-mlkem, kex-mlkem-nistp, key-ecdsa, key-mldsa, key-rsa, key-encryption, hash-sha1; "With `default-features = false` plus `ring` or `aws-lc-rs`, you now get a minimal Ed25519 + Curve25519 + ChaCha20-Poly1305 build"
+- sub-task 2, algorithms: 0.66.0 (#827) cipher negotiated per direction; (#800) sntrup761x25519 opt-in; (#843) mlkem768nistp256 and mlkem1024nistp384, not in the default order; ssh-mldsa44-ed25519 and ssh-mldsa87-p384 keys
+- sub-task 2, algorithms: 0.67.1 (a17b29b) DH groups 15 to 18 leave the default list, DH private exponents capped at 512 bits; DH group exchange sha256 and group14-sha256 stay (russh-0.67.1/src/negotiation.rs, SAFE_KEX_ORDER)
+- sub-task 2, host keys: 0.66.0 GHSA-x27v-4rm5-89m6, a client could accept a user certificate as the server's host key, fixed; 0.67.1 (a1eeffd, GHSA-2g9f-8rqf-xc75) check_server_key only on the first key exchange, new check_server_key_rekey rejects a changed key by default
+- sub-task 2, key parsing: 0.66.0 passphrase-encrypted and PPK keys need the key-encryption feature; (#848) ssh-dss listed only with the dsa feature; ssh-key 0.7.0-rc.12 → 0.7.0 (0.66.2)
+- sub-task 2, keepalives: no entry. Related: 0.67.1 (e009f43) the receive window refills as the app reads a channel; (d780b2a) max_channels 1024 per connection by default; (bf87211) server-opened channels rejected by default
+- sub-task 2, our code: crates/conduit-ssh/src/chain.rs:142 takes `client::Config::default()`, so default algorithm changes reach users; crates/conduit-ssh/src/handler.rs:110 enforces the pin "again on every re-key", which 0.67.1 no longer calls
+- sub-task 2, today's build: russh 0.65.4 is built without its `rsa` feature (`cargo tree -e features -i russh`), and its sign_with_hash_alg refuses RSA keys without it (src/helpers.rs:214)
+- sub-task 4, compared only: store 1.0.1 (src/cred.rs:102) and 2.0.0 (src/cred.rs:138) both write and search `service`, `username`, and `target` only when set → the same. 2.0.0 adds a content type; `set_secret`, which keyring.rs:171 uses, keeps `application/octet-stream`. The feature `rt-async-io-crypto-rust` is gone: 2.0.0 has `rt-default` (on by default) and `rt-tokio`
+- `cargo check --locked --target x86_64-pc-windows-gnu -p conduit-openssh -p conduit-runtime -p conduit-vault` → exit 0, with notify 9 and today's russh, windows-sys and zbus
+- same with `--target x86_64-unknown-linux-gnu` → exit 101, ring v0.17.14 build script: `failed to find tool "x86_64-linux-gnu-gcc": No such file or directory`
