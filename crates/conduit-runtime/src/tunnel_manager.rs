@@ -1539,6 +1539,7 @@ mod ssh_common;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ports::free_port;
     use crate::supervisor::testing::{transient, until, Script, ScriptLink};
     use conduit_core::{AuthMethod, HopEntry, HostProfile, ReverseConfig, SecretRef, TunnelConfig};
     use conduit_vault::Argon2Params;
@@ -1568,11 +1569,6 @@ mod tests {
 
     fn loopback(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
-    }
-
-    async fn free_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
     }
 
     fn assert_not_connected(result: io::Result<UpstreamStream>) {
@@ -1970,7 +1966,7 @@ mod tests {
         let node = spawn_node(None).await;
         f.pin(&node);
         let echo = spawn_echo().await;
-        let (local_port, remote_port, reverse_port) = (free_port().await, free_port().await, free_port().await);
+        let (local_port, remote_port, reverse_port) = (free_port(), free_port(), free_port());
         let mut t = f.tunnel(&node, PASSWORD);
         t.reverse = ReverseConfig {
             enabled: true,
@@ -2107,7 +2103,7 @@ mod tests {
                 id: http_fid,
                 name: "corp-http".into(),
                 direction: ForwardDirection::Local,
-                port: free_port().await,
+                port: free_port(),
                 dest_host: "127.0.0.1".into(),
                 dest_port: mock_port,
                 proxy_protocol: ForwardProxyProtocol::Http,
@@ -2117,7 +2113,7 @@ mod tests {
                 id: plain_fid,
                 name: "plain-tcp".into(),
                 direction: ForwardDirection::Local,
-                port: free_port().await,
+                port: free_port(),
                 dest_host: "127.0.0.1".into(),
                 dest_port: mock_port,
                 proxy_protocol: ForwardProxyProtocol::None,
@@ -2214,7 +2210,7 @@ mod tests {
             id: socks_fid,
             name: "corp-socks".into(),
             direction: ForwardDirection::Local,
-            port: free_port().await,
+            port: free_port(),
             dest_host: "127.0.0.1".into(),
             dest_port: mock_port,
             proxy_protocol: ForwardProxyProtocol::Socks5,
@@ -2252,7 +2248,7 @@ mod tests {
         let node = spawn_node(None).await;
         f.pin(&node);
         let echo = spawn_echo().await;
-        let http_port = free_port().await;
+        let http_port = free_port();
 
         // (1) forward.enabled = true: listeners populated and traffic flows through.
         let mut enabled_t = f.tunnel(&node, PASSWORD);
@@ -2337,7 +2333,7 @@ mod tests {
             vec![scripted_hop()],
         );
         t.forward.enabled = true;
-        t.forward.http_port = free_port().await;
+        t.forward.http_port = free_port();
         t.forward.socks_port = 0;
         t.mitm = Some(MitmConfig {
             ca: Some(MitmCaId::new()),

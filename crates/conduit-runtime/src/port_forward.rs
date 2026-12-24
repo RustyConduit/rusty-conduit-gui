@@ -138,6 +138,7 @@ async fn relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ports::free_port;
     use rusty_conduit_engine::logging::LogLevel;
     use rusty_conduit_engine::upstream::DirectDialer;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -150,10 +151,6 @@ mod tests {
             dest_port,
             ..Default::default()
         }
-    }
-
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
 
     #[tokio::test]

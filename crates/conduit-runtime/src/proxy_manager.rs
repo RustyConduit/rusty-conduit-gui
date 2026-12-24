@@ -1466,6 +1466,7 @@ impl ProxyManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ports::free_port;
     use conduit_core::{
         GlobalFilterConfig, HopEntry, HostProfile, KnownHostsStore, MitmConfig, RouteOneOrMany,
         RoutingRule, SecretRef, Tunnel, UpstreamProfile, rule_to_target,
@@ -1543,11 +1544,6 @@ mod tests {
             .push(upstream("corp", UpstreamKind::Http, "10.0.0.5", 3128));
         proxy.routing.rules.push(rule("corp-sites", "*.corp.example", "corp"));
         proxy
-    }
-
-    async fn free_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
     }
 
     async fn spawn_echo() -> SocketAddr {
@@ -1772,7 +1768,7 @@ mod tests {
         assert_eq!(ok.redacted_upstream, "direct");
         assert!(ok.error.is_none());
 
-        let closed = free_port().await;
+        let closed = free_port();
         let refused = manager
             .test_upstream(&proxy, PROFILE_DIRECT, "127.0.0.1", closed, TIMEOUT)
             .await
@@ -1845,7 +1841,7 @@ mod tests {
         let mut vault = temp_vault();
         vault.lock();
         let (manager, _tunnels) = manager_with(vault);
-        let mut proxy = corp_proxy(free_port().await);
+        let mut proxy = corp_proxy(free_port());
         proxy.profiles[0].password = Some(UpstreamPasswordSource::Vault(SecretRef::new()));
         let id = proxy.id;
         manager.upsert_proxy(proxy).await.unwrap();
@@ -1878,7 +1874,7 @@ mod tests {
         let (manager, _tunnels) = manager_with(temp_vault());
         let mut events = manager.subscribe_events();
         let echo = spawn_echo().await;
-        let port = free_port().await;
+        let port = free_port();
         let proxy = corp_proxy(port);
         let id = proxy.id;
         manager.upsert_proxy(proxy.clone()).await.unwrap();
@@ -1953,7 +1949,7 @@ mod tests {
 
         // A listener change only flags a restart.
         let mut moved = next.clone();
-        moved.listeners.http_port = free_port().await;
+        moved.listeners.http_port = free_port();
         manager.upsert_proxy(moved).await.unwrap();
         let snapshot = manager.snapshot(id).unwrap();
         assert_eq!(snapshot.config_generation, 2);
@@ -2042,7 +2038,7 @@ mod tests {
         };
         let tid = tunnel.id;
         tunnels.upsert_tunnel(tunnel);
-        let mut proxy = corp_proxy(free_port().await);
+        let mut proxy = corp_proxy(free_port());
         proxy.profiles.push(UpstreamProfile {
             host: None,
             port: None,
@@ -2095,7 +2091,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("conduit-linked-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        let port = free_port().await;
+        let port = free_port();
         std::fs::write(&path, linked_toml(port, &[("*.corp.example", "corp")])).unwrap();
 
         let base = Proxy {
@@ -2164,7 +2160,7 @@ mod tests {
         assert_eq!(rules(), 1);
 
         // A listener change in the file only flags a restart.
-        let moved = free_port().await;
+        let moved = free_port();
         std::fs::write(&path, linked_toml(moved, &[("*.only.example", "direct")])).unwrap();
         wait_until("the listener change", || generation() == 3).await;
         assert!(manager.snapshot(id).unwrap().restart_required);
@@ -2311,7 +2307,7 @@ mod tests {
         let tid = t.id;
         tunnels.upsert_tunnel(t);
 
-        let proxy = corp_proxy(free_port().await);
+        let proxy = corp_proxy(free_port());
         let pid = proxy.id;
         manager.upsert_proxy(proxy.clone()).await.unwrap();
         manager.start(pid).await.unwrap();

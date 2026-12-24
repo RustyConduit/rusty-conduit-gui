@@ -17,6 +17,8 @@ mod port_forward;
 mod reverse;
 pub mod proxy_manager;
 pub(crate) mod supervisor;
+#[cfg(test)]
+mod test_ports;
 pub mod state;
 pub mod toml_watcher;
 pub mod tunnel_manager;
