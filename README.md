@@ -42,7 +42,7 @@ Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace 
 
 ## Prerequisites
 
-- Rust stable, Node 22, and Python 3
+- Rust stable, Node 26, and Python 3
 - On Debian or Ubuntu:
 
   ```sh

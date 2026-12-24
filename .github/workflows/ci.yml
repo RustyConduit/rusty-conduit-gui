@@ -25,15 +25,15 @@ jobs:
         working-directory: rusty-conduit-gui/src-tauri/ui
     steps:
       - name: Check out this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: rusty-conduit-gui
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 
@@ -60,15 +60,15 @@ jobs:
         run: git config --global core.autocrlf false
 
       - name: Check out this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: rusty-conduit-gui
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install PyYAML
         run: python -m pip install pyyaml
@@ -97,9 +97,9 @@ jobs:
 
       - name: Set up Node for the IPC fixture check
         if: runner.os == 'Linux'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 

@@ -28,15 +28,15 @@
 - [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
 - [done] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [done] phase-0004 — Update the vault's encryption libraries
-- [ongoing] phase-0005 — Move CI to Node.js 26 LTS and current actions
+- [needs-human — reason: actionlint reports errors that already exist on the baseline commit 38953b1: ".github/workflows/release.yml:136:9: shellcheck reported issue in this script: SC2086:info:3:19: Double quote to prevent globbing and word splitting" and ".github/workflows/release.yml:157:9: shellcheck reported issue in this script: SC2086:info:1:32: Double quote to prevent globbing and word splitting". Both unquoted variables look intended ($RUST_TARGETS and $STAGE_ARGS hold several words), and `run:` scripts are outside Scope. Add `-ignore SC2086` to the actionlint command in Verify, or allow a `# shellcheck disable=SC2086` comment in those two scripts?] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0005 executing
-- Next role: executor
-- Next action: finish phase-0005
+- Current position: phase-0005 blocked at Verify
+- Next role: planner
+- Next action: resolve phase-0005 blocker
 - Last verified evidence: phase-0004: 677 tests pass; vault files open in both directions between v1.1.3 and this branch
-- Blockers: none
+- Blockers: actionlint reports errors that already exist on the baseline commit 38953b1: ".github/workflows/release.yml:136:9: shellcheck reported issue in this script: SC2086:info:3:19: Double quote to prevent globbing and word splitting" and ".github/workflows/release.yml:157:9: shellcheck reported issue in this script: SC2086:info:1:32: Double quote to prevent globbing and word splitting". Both unquoted variables look intended ($RUST_TARGETS and $STAGE_ARGS hold several words), and `run:` scripts are outside Scope. Add `-ignore SC2086` to the actionlint command in Verify, or allow a `# shellcheck disable=SC2086` comment in those two scripts?
 
 ## Review
 - Reviewed by: none
@@ -61,3 +61,4 @@
 - phase-0003 escalated at Verify: sub-tasks 1 to 5 done, two test files outside Scope need a compile fix for russh 0.67
 - planner closed phase-0003 and started phase-0004
 - planner completed phase-0004; delegated phase-0005
+- phase-0005 escalated at Verify: sub-tasks 1 to 3 done, two actionlint findings already exist on the baseline
