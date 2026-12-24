@@ -4,12 +4,16 @@
 - Owner: planner
 - Depends on: phase-0005
 - Goal: The Linux .deb, .rpm, and AppImage keep running on Ubuntu 22.04 and Debian 12 without the retiring runners.
-- Done when: the Verify block exits 0 and pull request CI builds the Linux packages in the container
+- Done when: the Verify block exits 0 and a dry run of release.yml on the goal branch is green
 - Pattern to follow: the container build in rusty-conduit-engine's .github/workflows/cli-release.yml
 
 ## Context
-GitHub stops supporting the Ubuntu 22.04 runners on 2027-04-17. The release workflow runs only on a tag, so a pull request must exercise the container build.
+GitHub stops supporting the Ubuntu 22.04 runners on 2027-04-17. The release workflow normally runs only on a tag.
 AppImage tools need FUSE, which containers lack; APPIMAGE_EXTRACT_AND_RUN=1 avoids it.
+Proven locally on 2026-12-24 (arm64, v1.1.3 sources, Node.js 26.15.1): ubuntu:22.04 needs these packages beyond the workflow's list, because the runner image
+had them: ca-certificates curl wget file git gcc g++ make pkg-config xz-utils python3 xdg-utils dpkg-dev, plus zstd for the caches. Without dpkg-dev the AppImage step fails with only
+"failed to run linuxdeploy". The result: smoke test OK, .deb file list identical to v1.1.3, both binaries need GLIBC_2.34.
+release.yml has a workflow_dispatch dry run that publishes nothing: use it on the goal branch to prove the real workflow on both architectures.
 
 ## Scope
 - In: .github/workflows/ci.yml, .github/workflows/release.yml, scripts/validate-release-config.py, DOX.md, docs/RELEASING.md
@@ -17,8 +21,8 @@ AppImage tools need FUSE, which containers lack; APPIMAGE_EXTRACT_AND_RUN=1 avoi
 
 ## Sub-tasks
 1. [todo] Move every ubuntu-22.04 job to ubuntu-26.04, in an ubuntu:22.04 container where it builds a shipped package — done when: no `runs-on` or `os:` names ubuntu-22.04
-2. [todo] Make pull request CI build the Linux packages and check the newest glibc symbol against 2.35 — done when: actionlint passes
-3. [todo] Build the packages in the container locally and compare names and dependencies with the v1.1.3 release — done when: Evidence lists them
+2. [todo] Check the newest glibc symbol of both packaged binaries against 2.35 in release.yml — done when: actionlint passes
+3. [todo] Run release.yml as a dry run on the goal branch and compare names and dependencies of the Linux packages with the v1.1.3 release — done when: the run is green and Evidence lists them
 
 ## Verify
 ```sh
@@ -30,6 +34,7 @@ AppImage tools need FUSE, which containers lack; APPIMAGE_EXTRACT_AND_RUN=1 avoi
 
 ## Log
 - (append-only, one line per event)
+- planner: tried the container build locally ahead of the phase
 
 ## Evidence
 - (append-only: command → observed result)
