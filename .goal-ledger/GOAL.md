@@ -26,15 +26,15 @@
 ## Phases
 - [done] phase-0001 — Lock the vault and backup file formats
 - [done] phase-0002 — Move to engine v0.8.1, current Tauri, and current UI packages
-- [todo] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
+- [ongoing] phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 - [todo] phase-0004 — Update the vault's encryption libraries
 - [todo] phase-0005 — Move CI to Node.js 26 LTS and current actions
 - [todo] phase-0006 — Build Linux packages in an Ubuntu 22.04 container
 
 ## Handoff
-- Current position: phase-0003 delegated
+- Current position: phase-0003 executing
 - Next role: executor
-- Next action: execute phase-0003
+- Next action: finish phase-0003
 - Last verified evidence: phase-0002 Verify chain exits 0 on macOS
 - Blockers: none
 

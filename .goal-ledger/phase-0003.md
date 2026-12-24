@@ -1,6 +1,6 @@
 # phase-0003 — Update the SSH, file watching, Windows, and keyring libraries
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0002
 - Goal: russh, notify, windows-sys, zbus, and the keyring stores are at their latest stable versions with unchanged behaviour.
@@ -18,7 +18,7 @@ Windows and Linux code does not compile on this Mac by default. Type-check it wi
 - Out: crates/conduit-vault/src/crypto.rs, crates/conduit-vault/src/store.rs, crates/conduit-vault/tests/, versions of argon2, chacha20poly1305, rand, the UI
 
 ## Sub-tasks
-1. [todo] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
+1. [ongoing] Update notify to 9 and keep the events toml_watcher.rs reacts to the same — done when: `cargo test -p conduit-runtime` passes
 2. [todo] Update russh to 0.67 and list in Evidence every changelog entry from 0.65 to 0.67 about algorithms, host keys, key parsing, or keepalives — done when: `cargo test -p conduit-ssh -p conduit-vault -p conduit-runtime` passes
 3. [todo] Update windows-sys to 0.101 in the root and in crates/conduit-runtime/Cargo.toml — done when: the Windows type check in Verify passes
 4. [todo] Update zbus to 6 and zbus-secret-service-keyring-store to 2, and compare the attributes both store versions write and search for in their source — done when: Evidence quotes both, and the Linux type check in Verify passes
