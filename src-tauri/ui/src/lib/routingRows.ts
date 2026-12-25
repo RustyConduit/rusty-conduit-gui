@@ -386,6 +386,21 @@ export function reorderList<T>(items: readonly T[], fromIndex: number, toIndex: 
   return next;
 }
 
+/** Where the item at `index` ends up after `reorderList(items, from, to)`. */
+export function reorderedIndex(index: number, from: number, to: number): number {
+  if (index === from) return to;
+  if (from < index && index <= to) return index - 1;
+  if (to <= index && index < from) return index + 1;
+  return index;
+}
+
+/** Whether two versions of a list hold the same items, in any order. `key` is unique per item. */
+export function sameItems<T>(a: readonly T[], b: readonly T[], key: (item: T) => string): boolean {
+  const sorted = (items: readonly T[]) =>
+    items.map((item) => [key(item), JSON.stringify(item)] as const).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
+
 export type TunnelLike = Pick<Tunnel, "id" | "name" | "port_forwards">;
 export type UpstreamProfileLike = Pick<UpstreamProfile, "name" | "color">;
 
@@ -473,6 +488,14 @@ export function buildCompositeSlotGroups(
     tunnels,
     profiles.filter((p) => p.name !== compositeName),
   );
+}
+
+/** A name for a copy of upstream server `name` that is not in `taken`, such as `corp-copy-2`. */
+export function copyProfileName(name: string, taken: readonly string[]): string {
+  const base = `${name.trim() || "upstream"}-copy`;
+  let candidate = base;
+  for (let n = 2; taken.includes(candidate); n += 1) candidate = `${base}-${n}`;
+  return candidate;
 }
 
 export function isKnownProfileOption(value: string, groups: readonly ProfileOptionGroup[]): boolean {

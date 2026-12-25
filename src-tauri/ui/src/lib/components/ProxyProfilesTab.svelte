@@ -1,9 +1,11 @@
 <script lang="ts">
   import { api, errorMessage } from "../api";
+  import { CardSort } from "../cardSort.svelte";
   import { store } from "../stores.svelte";
   import type { Proxy, UpstreamKind, UpstreamKindName, UpstreamPasswordSource, UpstreamProfile } from "../types";
-  import { buildCompositeSlotGroups } from "../routingRows";
+  import { buildCompositeSlotGroups, copyProfileName, reorderList, reorderedIndex } from "../routingRows";
   import { BUILTIN_PROFILES } from "../validate";
+  import DragHandle from "./DragHandle.svelte";
   import TargetSelect from "./TargetSelect.svelte";
 
   const KINDS: { value: Exclude<UpstreamKindName, "tunnel">; label: string }[] = [
@@ -89,6 +91,40 @@
     store.updateProxyDraft((p) => ({ ...p, profiles: [...p.profiles, profile] }));
   }
 
+  /** Moves everything kept by profile index to each profile's new index. */
+  function reindex(next: (index: number) => number) {
+    const moved = <T,>(record: Record<number, T>): Record<number, T> =>
+      Object.fromEntries(Object.entries(record).map(([key, value]) => [next(Number(key)), value]));
+    passwordText = moved(passwordText);
+    passwordError = moved(passwordError);
+    vaultModeFor = moved(vaultModeFor);
+    probeHostFor = moved(probeHostFor);
+    probePortFor = moved(probePortFor);
+    if (probedIndex !== null) probedIndex = next(probedIndex);
+  }
+
+  let listEl = $state<HTMLElement | null>(null);
+  const sort = new CardSort({
+    list: () => listEl,
+    count: () => profiles.length,
+    move: (from, to) => {
+      store.updateProxyDraft((p) => ({ ...p, profiles: reorderList(p.profiles, from, to) }));
+      reindex((index) => reorderedIndex(index, from, to));
+    },
+  });
+  /** A stored password or a test result is about to land on an index, so the order must hold. */
+  const busy = $derived(passwordBusy !== null || probing !== null);
+
+  /** Adds a copy below the original and moves the focus to it. A vaulted password is shared until either one is replaced. */
+  function duplicateProfile(index: number) {
+    store.updateProxyDraft((p) => ({
+      ...p,
+      profiles: p.profiles.flatMap((u, i) => (i === index ? [u, { ...u, name: copyProfileName(u.name, names) }] : [u])),
+    }));
+    reindex((i) => (i > index ? i + 1 : i));
+    void sort.focusName(index + 1);
+  }
+
   function removeProfile(index: number) {
     store.updateProxyDraft((p) => ({ ...p, profiles: p.profiles.filter((_, i) => i !== index) }));
     passwordText = {};
@@ -125,7 +161,12 @@
     if (!value || !profile || passwordBusy !== null) return;
     passwordBusy = index;
     try {
-      const existing = profile.password && "vault" in profile.password ? profile.password.vault : null;
+      const stored = profile.password && "vault" in profile.password ? profile.password.vault : null;
+      // Replacing deletes the old record, so one that a duplicate still uses is left alone.
+      const shared = profiles.some(
+        (u, i) => i !== index && u.password && "vault" in u.password && u.password.vault === stored,
+      );
+      const existing = shared ? null : stored;
       const meta = await api.setUpstreamPassword(value, existing);
       editProfile(index, (u) => ({ ...u, password: { vault: meta.secret_ref } }));
       passwordText = { ...passwordText, [index]: "" };
@@ -169,7 +210,7 @@
   </ul>
 </section>
 
-<section class="card" aria-labelledby={`${uid}-profiles`}>
+<section class="card" aria-labelledby={`${uid}-profiles`} bind:this={listEl}>
   <div class="card-head">
     <h2 id={`${uid}-profiles`}>Upstream servers</h2>
     <div class="inline-form">
@@ -199,11 +240,22 @@
     {@const kind = profile.kind}
     {@const mode = vaultModeFor[index] && !profile.password ? "vault" : passwordMode(profile.password)}
     {@const traffic = counters[profile.name]}
-    <article class="profile-card" style:border-left-color={profile.color ?? undefined}>
+    <article
+      class="profile-card"
+      class:dragging={sort.from === index}
+      class:drop-before={sort.dropBefore(index)}
+      class:drop-after={sort.dropAfter(index)}
+      data-card-index={index}
+      style:border-left-color={profile.color ?? undefined}
+    >
       <div class="field-row">
+        <div class="field profile-handle">
+          <DragHandle {sort} {index} label={profile.name || `upstream ${index + 1}`} disabled={busy} />
+        </div>
         <label class="field grow">
           Name
           <input
+            data-card-name
             value={profile.name}
             spellcheck="false"
             aria-invalid={!!errors[`profiles:${index}:name`]}
@@ -413,6 +465,14 @@
           <small class="muted">{traffic.active} active · {traffic.hits} hits</small>
         {/if}
         <span class="spacer"></span>
+        <button
+          type="button"
+          title="Add a copy of this upstream server"
+          disabled={busy}
+          onclick={() => duplicateProfile(index)}
+        >
+          Duplicate
+        </button>
         <button type="button" class="danger" onclick={() => removeProfile(index)}>Remove</button>
       </div>
 
@@ -457,6 +517,7 @@
       {/if}
     </article>
   {/each}
+  <p class="sr-only" aria-live="polite">{sort.announcement}</p>
 </section>
 
 <style>
@@ -469,6 +530,10 @@
     border-radius: 6px;
     padding: 0.6rem;
     margin-top: 0.6rem;
+  }
+
+  .profile-handle {
+    align-self: center;
   }
 
   .profile-actions {

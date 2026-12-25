@@ -52,7 +52,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { clientTraffic } from "../format";
-  import { formatTargetLabel } from "../routingRows";
+  import { formatTargetLabel, sameItems } from "../routingRows";
   import { NEW_SESSION_ID, store, type ProxyQuickAction } from "../stores.svelte";
   import type { GlobalFilterConfig, Proxy, ProxyTrafficSnapshot } from "../types";
   import FilterEditor from "./FilterEditor.svelte";
@@ -97,6 +97,14 @@
   const snapshot = $derived(saved?.snapshot ?? null);
   const status = $derived(snapshot ? proxyStatusOf(snapshot.state) : null);
   const active = $derived(snapshot ? proxyActive(snapshot.state) : false);
+  /** Rearranging the upstream servers changes nothing that runs, so it must not drop connections. */
+  const orderOnly = $derived(
+    !!saved &&
+      !!draft &&
+      sameItems(draft.profiles, saved.profile.profiles, (p) => p.name) &&
+      JSON.stringify({ ...draft, profiles: [] }) === JSON.stringify({ ...saved.profile, profiles: [] }),
+  );
+  const restartOnSave = $derived(active && !orderOnly);
   const running = $derived(snapshot?.state.state === "running" ? snapshot.state : null);
   const isNew = $derived(store.selectedProxyId === NEW_SESSION_ID);
   const errors = $derived(store.proxyDraftErrors);
@@ -256,12 +264,12 @@
         disabled={!store.proxyDirty || store.savingProxy || !store.proxyDraftValid}
         title={store.proxyDirty && !store.proxyDraftValid
           ? "Fix the highlighted fields first"
-          : active
+          : restartOnSave
             ? "Saves and restarts the proxy so all changes take effect immediately"
             : undefined}
-        onclick={() => store.saveProxy(active)}
+        onclick={() => store.saveProxy(restartOnSave)}
       >
-        {store.savingProxy ? "Saving…" : active ? "Save & Restart" : "Save"}
+        {store.savingProxy ? "Saving…" : restartOnSave ? "Save & Restart" : "Save"}
       </button>
       {#if saved}
         <button onclick={() => store.openLogsFor(saved.profile.id)}>Logs</button>

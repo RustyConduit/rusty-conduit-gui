@@ -5,6 +5,7 @@ import {
   CONDITION_GROUPS,
   applySimpleCondition,
   buildCompositeSlotGroups,
+  copyProfileName,
   buildProfileOptionGroups,
   classifyRule,
   formatTargetLabel,
@@ -17,6 +18,8 @@ import {
   parseTimeRange,
   parseWeekdays,
   reorderList,
+  reorderedIndex,
+  sameItems,
   ruleDetailText,
   type SimpleConditionKind,
   type TunnelLike,
@@ -204,6 +207,26 @@ describe("routingRows reorderList", () => {
   });
 });
 
+describe("card order", () => {
+  test("reorderedIndex agrees with reorderList", () => {
+    const items = [0, 1, 2, 3];
+    for (const from of items) {
+      for (const to of items) {
+        const next = reorderList(items, from, to);
+        for (const i of items) assert.equal(next[reorderedIndex(i, from, to)], i, `${from} to ${to}`);
+      }
+    }
+  });
+
+  test("sameItems ignores order only", () => {
+    const key = (x: { id: string }) => x.id;
+    const [a, b] = [{ id: "a", port: 1 }, { id: "b", port: 2 }];
+    assert.equal(sameItems([a, b], [b, a], key), true);
+    assert.equal(sameItems([a, b], [b, { ...a, port: 3 }], key), false);
+    assert.equal(sameItems([a, b], [a], key), false);
+  });
+});
+
 describe("routingRows profile option groups and target labels", () => {
   const tunnels: TunnelLike[] = [
     {
@@ -279,6 +302,12 @@ describe("routingRows profile option groups and target labels", () => {
     assert.deepEqual(groups[3]!.options, [{ value: "corp-http", label: "corp-http", color: "#3b82f6" }]);
     assert.equal(isKnownProfileOption("@forward:t-1:f-http", groups), true);
     assert.equal(isKnownProfileOption("@tunnel:missing", groups), false);
+  });
+
+  test("names a copied upstream server without clashing", () => {
+    assert.equal(copyProfileName("corp", ["corp"]), "corp-copy");
+    assert.equal(copyProfileName("corp", ["corp", "corp-copy", "corp-copy-2"]), "corp-copy-3");
+    assert.equal(copyProfileName("", []), "upstream-copy");
   });
 
   test("composite slots offer every routing target except the composite itself", () => {

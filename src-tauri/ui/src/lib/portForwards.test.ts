@@ -2,6 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  duplicateForward,
   forwardLabel,
   findForwardFlags,
   forwardFlag,
@@ -80,7 +81,26 @@ describe("port forward specs", () => {
   });
 });
 
-describe("forwardLabel", () => {
+describe("duplicateForward", () => {
+  test("copies everything but the id, onto the next free port on that side", () => {
+    const a = newForward("local", { name: "Squid", port: 33128, dest_host: "p", dest_port: 3128, proxy_protocol: "http" });
+    const b = newForward("local", { port: 33129, dest_host: "q", dest_port: 1 });
+    const remote = newForward("remote", { port: 33131, dest_port: 1 });
+    const copy = duplicateForward(a, [a, b, remote], [33130]);
+    assert.notEqual(copy.id, a.id);
+    assert.deepEqual(copy, { ...a, id: copy.id, name: "Squid (copy)", port: 33131 });
+  });
+
+  test("keeps a missing listener, a blank port, and no name", () => {
+    const upstream = newForward("local", { port: 0, dest_host: "p", dest_port: 3128, proxy_protocol: "http" });
+    assert.equal(duplicateForward(upstream, [upstream]).port, 0);
+    assert.equal(duplicateForward(upstream, [upstream]).name, "");
+    const blank = newForward("local");
+    assert.ok(Number.isNaN(duplicateForward(blank, [blank]).port));
+    const last = newForward("local", { port: 65535 });
+    assert.ok(Number.isNaN(duplicateForward(last, [last]).port));
+  });
+
   test("labels a forward by name, port, or destination", () => {
     const f = newForward("local", { port: 1080, dest_host: "::1", dest_port: 3128, proxy_protocol: "socks5" });
     assert.equal(forwardLabel({ ...f, name: " Corp " }), "Corp");

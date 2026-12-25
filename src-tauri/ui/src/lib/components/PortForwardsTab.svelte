@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { CardSort } from "../cardSort.svelte";
   import { hopTitle } from "../chain";
   import { isActive } from "../format";
   import {
     FLAG,
+    duplicateForward,
     findForwardFlags,
     forwardFromPreset,
     forwardSpec,
@@ -11,6 +13,7 @@
     presetFromForward,
     presetSummary,
   } from "../portForwards";
+  import { reorderList } from "../routingRows";
   import { store } from "../stores.svelte";
   import { chainEditor } from "./JumpChainBuilder.svelte";
   import type { ForwardDirection, PortForward, SessionProfile } from "../types";
@@ -57,6 +60,13 @@
   const extraFlags = $derived(findForwardFlags(draft.openssh.extra_args));
   const movable = $derived(extraFlags.filter((m) => "forward" in m.result));
 
+  let listEl = $state<HTMLDivElement | null>(null);
+  const sort = new CardSort({
+    list: () => listEl,
+    count: () => forwards.length,
+    move: (from, to) => setForwards((list) => reorderList(list, from, to)),
+  });
+
   let pasteText = $state("");
   let pasteErrors = $state<string[]>([]);
   let pasteOpen = $state(false);
@@ -72,6 +82,19 @@
 
   function remove(id: string) {
     setForwards((list) => list.filter((f) => f.id !== id));
+  }
+
+  /** Adds a copy below the original and moves the focus to it. */
+  function duplicate(forward: PortForward, index: number) {
+    const { forward: proxy, reverse } = draft;
+    const reserved =
+      forward.direction === "local"
+        ? proxy.enabled ? [proxy.http_port, proxy.socks_port] : []
+        : reverse.enabled ? [reverse.reverse_http_port, reverse.reverse_socks_port] : [];
+    setForwards((list) =>
+      list.flatMap((f) => (f.id === forward.id ? [f, duplicateForward(f, list, reserved)] : [f])),
+    );
+    void sort.focusName(index + 1);
   }
 
   function add(direction: ForwardDirection) {
@@ -192,16 +215,22 @@
   <p class="muted">No port forwards. Add one above.</p>
 {/if}
 
-{#each forwards as forward (forward.id)}
-  <PortForwardRow
-    {forward}
-    {target}
-    running={runtime !== null}
-    applied={startedWith.get(forward.id) === JSON.stringify(forward)}
-    status={runtime?.port_forwards.find((s) => s.id === forward.id)}
-    lockedReason={forward.enabled ? lockedReason : undefined}
-    onChange={(patch) => update(forward.id, patch)}
-    onRemove={() => remove(forward.id)}
-    onSavePreset={() => saveAsPreset(forward)}
-  />
-{/each}
+<div class="card-list" bind:this={listEl}>
+  {#each forwards as forward, index (forward.id)}
+    <PortForwardRow
+      {forward}
+      {index}
+      {sort}
+      {target}
+      running={runtime !== null}
+      applied={startedWith.get(forward.id) === JSON.stringify(forward)}
+      status={runtime?.port_forwards.find((s) => s.id === forward.id)}
+      lockedReason={forward.enabled ? lockedReason : undefined}
+      onChange={(patch) => update(forward.id, patch)}
+      onDuplicate={() => duplicate(forward, index)}
+      onRemove={() => remove(forward.id)}
+      onSavePreset={() => saveAsPreset(forward)}
+    />
+  {/each}
+</div>
+<p class="sr-only" aria-live="polite">{sort.announcement}</p>

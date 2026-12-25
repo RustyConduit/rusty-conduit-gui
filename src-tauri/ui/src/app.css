@@ -194,6 +194,14 @@ button.danger { color: var(--alert); border-color: var(--alert); }
 .route-node.dragging { opacity: 0.55; }
 .route-node.drop-target { outline: 2px dashed var(--accent); outline-offset: 1px; }
 .drag-handle { cursor: grab; touch-action: none; }
+.card-list { display: flex; flex-direction: column; gap: 12px; }
+[data-card-index].dragging { opacity: 0.55; }
+[data-card-index].dragging .drag-handle { cursor: grabbing; }
+/* Outlined too, since the edge of a tall card can be out of view. */
+[data-card-index].drop-before, [data-card-index].drop-after { outline: 1px solid var(--accent); }
+[data-card-index].drop-before { box-shadow: 0 -4px 0 0 var(--accent); }
+[data-card-index].drop-after { box-shadow: 0 4px 0 0 var(--accent); }
+.card-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .drag-handle:hover:not(:disabled) { border-color: var(--accent); }
 .route-node.dragging .drag-handle { cursor: grabbing; }
 .hop-select { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; padding: 0 2px; line-height: 1.25; text-align: left; background: transparent; border-color: transparent; }
@@ -287,8 +295,8 @@ button.link-button { min-height: 0; padding: 0; color: var(--accent); background
 .card > h2 { margin: 0; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
 .card > h2 small { margin-left: 4px; text-transform: none; letter-spacing: 0; font-size: 11px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.card-head > h2 { margin: 0; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-.card-head > h2 small { margin-left: 4px; text-transform: none; letter-spacing: 0; font-size: 11px; }
+.card-head > h2, .card-title > h2 { margin: 0; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.card-head > h2 small, .card-title > h2 small { margin-left: 4px; text-transform: none; letter-spacing: 0; font-size: 11px; }
 .proxy-switch { position: relative; flex: 0 0 auto; gap: 6px; font-size: 12px; font-weight: 600; }
 /* Single-port multiplex ticked by the app: pulse it and keep it outlined while the note shows. */
 .mux-check { align-self: flex-start; padding: 2px 6px; margin-left: -6px; border: 1px solid transparent; border-radius: 6px; }

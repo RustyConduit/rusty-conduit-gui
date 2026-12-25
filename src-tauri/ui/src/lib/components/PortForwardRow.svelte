@@ -10,6 +10,8 @@
     PortForward,
   } from "../types";
   import { isIpAddress, isLoopback, isPort, isProxyForward, isUpstreamOnly } from "../validate";
+  import type { CardSort } from "../cardSort.svelte";
+  import DragHandle from "./DragHandle.svelte";
   import { chainEditor } from "./JumpChainBuilder.svelte";
   import PortField from "./PortField.svelte";
   import ProxySwitch from "./ProxySwitch.svelte";
@@ -18,6 +20,8 @@
 
   interface Props {
     forward: PortForward;
+    index: number;
+    sort: CardSort;
     /** The SSH target's name, for labels. */
     target: string;
     /** Live state while the session runs, or `undefined`. */
@@ -28,18 +32,22 @@
     /** Set when this forward is the only listener, so it cannot be switched off. */
     lockedReason?: string;
     onChange: (patch: Partial<PortForward>) => void;
+    onDuplicate: () => void;
     onRemove: () => void;
     onSavePreset: () => void;
   }
 
   let {
     forward,
+    index,
+    sort,
     target,
     status,
     running,
     applied,
     lockedReason,
     onChange,
+    onDuplicate,
     onRemove,
     onSavePreset,
   }: Props = $props();
@@ -131,11 +139,22 @@
   });
 </script>
 
-<section class="card forward-card" class:inactive={!forward.enabled} aria-labelledby={`${uid}-heading`}>
+<section
+  class="card forward-card"
+  class:inactive={!forward.enabled}
+  class:dragging={sort.from === index}
+  class:drop-before={sort.dropBefore(index)}
+  class:drop-after={sort.dropAfter(index)}
+  data-card-index={index}
+  aria-labelledby={`${uid}-heading`}
+>
   <div class="card-head">
-    <h2 id={`${uid}-heading`}>
-      {local ? "Local" : "Remote"} <small class="muted">{local ? "-L" : "-R"}{forward.name.trim() ? ` · ${forward.name.trim()}` : ""}</small>
-    </h2>
+    <div class="card-title">
+      <DragHandle {sort} {index} label={`port forward ${index + 1}`} />
+      <h2 id={`${uid}-heading`}>
+        {local ? "Local" : "Remote"} <small class="muted">{local ? "-L" : "-R"}{forward.name.trim() ? ` · ${forward.name.trim()}` : ""}</small>
+      </h2>
+    </div>
     <div class="forward-actions">
       {#if upstreamOnly && !status}
         <span class="pill idle" title="Proxies use this forward through the tunnel. No port is open on this computer.">Upstream only</span>
@@ -153,6 +172,7 @@
       {#if !upstreamOnly}
         <ProxySwitch name={`Port forward ${forwardLabel(forward)}`} on={forward.enabled} {lockedReason} onToggle={(enabled) => onChange({ enabled })} />
       {/if}
+      <button type="button" title="Add a copy of this forward" onclick={onDuplicate}>Duplicate</button>
       <button type="button" class="icon danger" title="Remove this forward" aria-label="Remove this forward" onclick={onRemove}>✕</button>
     </div>
   </div>
@@ -173,7 +193,7 @@
       </div>
       <label class="field grow">
         <span>Name <small class="muted">optional</small></span>
-        <input value={forward.name} placeholder={local ? "(ie: Database, Web UI, Proxy, etc.)" : "(ie: Dev server, Webhook, etc.)"} oninput={(e) => onChange({ name: e.currentTarget.value })} />
+        <input data-card-name value={forward.name} placeholder={local ? "(ie: Database, Web UI, Proxy, etc.)" : "(ie: Dev server, Webhook, etc.)"} oninput={(e) => onChange({ name: e.currentTarget.value })} />
       </label>
     </div>
 

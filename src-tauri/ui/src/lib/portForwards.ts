@@ -1,7 +1,7 @@
 // Port forwards (`ssh -L` / `ssh -R`): formatting, presets, and reading `ssh` flags.
 
 import type { ForwardDirection, ForwardPreset, PortForward } from "./types";
-import { isIpAddress, isUpstreamOnly } from "./validate.ts";
+import { isIpAddress, isPort, isUpstreamOnly } from "./validate.ts";
 
 export const FLAG: Record<ForwardDirection, string> = { local: "-L", remote: "-R" };
 
@@ -43,6 +43,26 @@ export function newForward(direction: ForwardDirection, patch: Partial<PortForwa
 export function forwardLabel(forward: PortForward): string {
   if (forward.name.trim()) return forward.name.trim();
   return isUpstreamOnly(forward) ? hostPort(forward.dest_host, forward.dest_port) : String(forward.port);
+}
+
+/**
+ * A copy of a forward, listening on the next port that no forward in `all` on the same side and
+ * no port in `reserved` uses. A forward without a listen port is copied without one.
+ */
+export function duplicateForward(
+  forward: PortForward,
+  all: readonly PortForward[],
+  reserved: readonly number[] = [],
+): PortForward {
+  const taken = new Set([...reserved, ...all.filter((f) => f.direction === forward.direction).map((f) => f.port)]);
+  let port = forward.port;
+  if (isPort(port)) {
+    do port += 1;
+    while (taken.has(port));
+    if (!isPort(port)) port = Number.NaN;
+  }
+  const name = forward.name.trim();
+  return { ...forward, id: crypto.randomUUID(), name: name && `${name} (copy)`, port };
 }
 
 const NIL = "00000000-0000-0000-0000-000000000000";

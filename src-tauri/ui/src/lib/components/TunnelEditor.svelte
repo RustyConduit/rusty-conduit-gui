@@ -77,6 +77,7 @@
   import { tick } from "svelte";
   import { NIL_UUID, hopTitle } from "../chain";
   import { formatBytes, formatUptime, isActive, stateReason, statusOf } from "../format";
+  import { sameItems } from "../routingRows";
   import { opensshCheck, type Fallback } from "../opensshCheck.svelte";
   import { NEW_SESSION_ID, store } from "../stores.svelte";
   import type { HopEntry, TunnelStartMode } from "../types";
@@ -138,6 +139,13 @@
   const runtime = $derived(saved?.snapshot ?? null);
   const status = $derived(runtime ? statusOf(runtime.state) : null);
   const active = $derived(runtime ? isActive(runtime.state) : false);
+  /** Rearranging the port forwards changes nothing that runs, so it must not drop connections. */
+  const orderOnly = $derived(
+    !!saved &&
+      sameItems(tunnel.port_forwards, saved.profile.port_forwards, (f) => f.id) &&
+      JSON.stringify({ ...tunnel, port_forwards: [] }) === JSON.stringify({ ...saved.profile, port_forwards: [] }),
+  );
+  const restartOnSave = $derived(active && !orderOnly);
   const reason = $derived(runtime ? stateReason(runtime.state) : null);
   const isNew = $derived(store.selectedTunnelId === NEW_SESSION_ID);
   const canRun = $derived(!!saved && !store.tunnelDirty);
@@ -329,12 +337,12 @@
       disabled={!store.tunnelDirty || store.savingTunnel || !store.tunnelDraftValid}
       title={store.tunnelDirty && !store.tunnelDraftValid
         ? "Fix the highlighted fields first"
-        : active
+        : restartOnSave
           ? "Saves and restarts the tunnel so all changes take effect immediately"
           : undefined}
-      onclick={() => store.saveTunnel(active)}
+      onclick={() => store.saveTunnel(restartOnSave)}
     >
-      {store.savingTunnel ? "Saving…" : active ? "Save & Restart" : "Save"}
+      {store.savingTunnel ? "Saving…" : restartOnSave ? "Save & Restart" : "Save"}
     </button>
     {#if saved}
       <button onclick={() => store.openLogsFor(saved.profile.id)}>Logs</button>
