@@ -27,8 +27,8 @@
       ? Object.entries(ed.draftErrors).flatMap(([field, message]) => {
           const match = /^forwards:([^:]+):/.exec(field);
           if (!match) return [];
-          const forward = draft.port_forwards.find((f) => f.id === match[1]);
-          const label = forward ? forward.name.trim() || forwardSpec(forward) : "Port forward";
+          const index = draft.port_forwards.findIndex((f) => f.id === match[1]);
+          const label = draft.port_forwards[index]?.name.trim() || `Port forward ${index + 1}`;
           return [`${label}: ${message}`];
         })
       : [],

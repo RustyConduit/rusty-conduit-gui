@@ -1,7 +1,7 @@
 // Port forwards (`ssh -L` / `ssh -R`): formatting, presets, and reading `ssh` flags.
 
 import type { ForwardDirection, ForwardPreset, PortForward } from "./types";
-import { isIpAddress } from "./validate.ts";
+import { isIpAddress, isUpstreamOnly } from "./validate.ts";
 
 export const FLAG: Record<ForwardDirection, string> = { local: "-L", remote: "-R" };
 
@@ -37,6 +37,12 @@ export function newForward(direction: ForwardDirection, patch: Partial<PortForwa
     proxy_protocol: "none",
     ...patch,
   };
+}
+
+/** What to call a forward: its name, its listen port, or where it goes when it has no listener. */
+export function forwardLabel(forward: PortForward): string {
+  if (forward.name.trim()) return forward.name.trim();
+  return isUpstreamOnly(forward) ? hostPort(forward.dest_host, forward.dest_port) : String(forward.port);
 }
 
 const NIL = "00000000-0000-0000-0000-000000000000";

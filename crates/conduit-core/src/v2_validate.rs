@@ -769,6 +769,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_local_proxy_forward_may_have_no_listener() {
+        let fwd = |direction, proxy_protocol| PortForward {
+            direction,
+            port: 0,
+            dest_host: "proxy.internal".into(),
+            dest_port: 3128,
+            proxy_protocol,
+            ..PortForward::default()
+        };
+        let mut t = tunnel();
+        // Two of them do not collide, nor with a switched-off (0) forward proxy port.
+        t.forward.enabled = true;
+        t.forward.http_port = 8080;
+        t.forward.socks_port = 0;
+        t.port_forwards = vec![
+            fwd(ForwardDirection::Local, ForwardProxyProtocol::Http),
+            fwd(ForwardDirection::Local, ForwardProxyProtocol::Socks5),
+        ];
+        validate_tunnel(&t).unwrap();
+
+        for direction in [ForwardDirection::Local, ForwardDirection::Remote] {
+            t.port_forwards = vec![fwd(direction, ForwardProxyProtocol::None)];
+            match validate_tunnel(&t) {
+                Err(ValidateError::InvalidPortForward { message, .. }) => {
+                    assert!(message.contains("listen port"), "{message}");
+                }
+                other => panic!("expected an invalid forward, got {other:?}"),
+            }
+        }
+        // The destination is still checked.
+        t.port_forwards = vec![fwd(ForwardDirection::Local, ForwardProxyProtocol::Http)];
+        t.port_forwards[0].dest_port = 0;
+        assert!(validate_tunnel(&t).is_err());
+    }
+
+    #[test]
     fn proxy_rejects_at_prefixed_user_profile_names() {
         let id = TunnelId::new();
         let mut p = proxy(id);

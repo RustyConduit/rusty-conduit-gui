@@ -199,6 +199,7 @@ export interface PortForward {
   name: string;
   /** Listen address: on this computer for `local`, on the target for `remote`. */
   bind: string;
+  /** 0 opens no listener: only a `local` forward with a proxy protocol, used just by Proxies. */
   port: number;
   /** Resolved by the target for `local`, by this computer for `remote`. */
   dest_host: string;

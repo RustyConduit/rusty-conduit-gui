@@ -569,13 +569,13 @@ impl TunnelStack {
     }
 
     /// Binds the local port forwards and optional forward proxy listeners once. They then stay
-    /// bound across reconnects.
+    /// bound across reconnects. A proxy forward with no listener is only dialed by Proxies.
     async fn ensure_forwards(&mut self) -> Result<(), LinkError> {
         if self.local_forwards.is_none() {
             let local = self
                 .port_forwards
                 .iter()
-                .filter(|f| f.enabled && f.direction == ForwardDirection::Local);
+                .filter(|f| f.enabled && f.direction == ForwardDirection::Local && f.listens());
             self.local_forwards = Some(
                 LocalForwards::bind(
                     local,
@@ -2210,7 +2210,8 @@ mod tests {
             id: socks_fid,
             name: "corp-socks".into(),
             direction: ForwardDirection::Local,
-            port: free_port(),
+            // No listener: Proxies still reach it through the tunnel.
+            port: 0,
             dest_host: "127.0.0.1".into(),
             dest_port: mock_port,
             proxy_protocol: ForwardProxyProtocol::Socks5,
@@ -2224,6 +2225,7 @@ mod tests {
 
         f.manager.start(id).await.unwrap();
         f.until(id, "Connected", |s| *s == SessionState::Connected).await;
+        assert!(f.manager.snapshot(id).unwrap().port_forwards.is_empty());
 
         // Allowlist blocks non-matching host.
         let denied = fwd_dialer

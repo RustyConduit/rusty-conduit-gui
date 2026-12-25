@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::airswitch_import::ExtractedSecret;
 use crate::model::{
-    AuthMethod, ForwardProxyProtocol, HopEntry, HostProfile, LoggingConfig, MitmConfig,
+    AuthMethod, ForwardProxyProtocol, HopEntry, HostProfile, LoggingConfig, MitmConfig, PortForward,
     MitmUpstreamTlsMode, OpenSshOptions, ReverseConfig, TunnelConfig,
 };
 use crate::v2_model::{
@@ -1082,6 +1082,14 @@ pub fn export_rusty_conduit_ssh_toml(
         }
     }
     for fwd in tunnel.active_forwards() {
+        if !fwd.listens() {
+            notes.push(format!(
+                "Port forward to {} has no local port, so only this app's Proxies can use it: it \
+                 is not exported",
+                fwd.destination()
+            ));
+            continue;
+        }
         let kind = match fwd.direction {
             crate::model::ForwardDirection::Local => "LocalForward",
             crate::model::ForwardDirection::Remote => "RemoteForward",
@@ -1535,6 +1543,11 @@ pub fn export_rusty_conduit_switch_toml(
                     ForwardProxyProtocol::Socks5 => Some("socks5"),
                     ForwardProxyProtocol::None => None,
                 });
+                // A forward with no listener is given its destination's port to listen on.
+                let forward = forward.map(|f| {
+                    let port = if f.listens() { f.port } else { f.dest_port };
+                    PortForward { port, ..f.clone() }
+                });
                 let (block, prose) = match (forward, kind) {
                     (Some(f), Some(kind)) => (
                         SwitchProfileFile {
@@ -1641,7 +1654,7 @@ pub fn export_cli_toml(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ForwardDirection, KeyId, MitmCaId, PortForward};
+    use crate::model::{ForwardDirection, KeyId, MitmCaId};
     use crate::v2_model::{RoutingTable};
     use crate::v2_validate::{validate_proxy, validate_tunnel};
     use crate::SecretRef;
@@ -2386,6 +2399,32 @@ inherit = true
             split.kind,
             UpstreamKind::Composite { http: forward_name.clone(), https: String::new(), fallback: tunnel_name.clone() }
         );
+    }
+
+    #[test]
+    fn exports_never_write_port_0_for_a_forward_without_a_listener() {
+        let (mut tunnel, ssh_proxy) = ssh_pair();
+        let forward_id = Uuid::new_v4();
+        tunnel.port_forwards = vec![PortForward {
+            id: forward_id,
+            port: 0,
+            dest_host: "proxy.internal".into(),
+            dest_port: 3128,
+            proxy_protocol: ForwardProxyProtocol::Http,
+            ..PortForward::default()
+        }];
+        let tunnels = std::slice::from_ref(&tunnel);
+
+        let ssh = export_cli_toml(CliTomlFormat::RustyConduitSsh, &ssh_proxy, tunnels).unwrap();
+        let notes = ssh.notes.join("\n");
+        assert!(notes.contains("proxy.internal:3128 has no local port"), "{notes}");
+        assert!(!notes.contains("LocalForward"), "{notes}");
+
+        let mut proxy = import_rusty_conduit_switch_toml(SWITCH_TOML, "v2").unwrap().proxy;
+        proxy.routing.default =
+            RouteOneOrMany::One(crate::v2_model::forward_target_name(tunnel.id, forward_id));
+        let out = export_rusty_conduit_switch_toml(&proxy, tunnels).unwrap();
+        assert!(out.toml.contains("ssh -L 127.0.0.1:3128:proxy.internal:3128"), "{}", out.toml);
     }
 
     #[test]

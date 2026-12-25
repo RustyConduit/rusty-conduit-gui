@@ -15,7 +15,7 @@ use rusty_conduit_engine::logging::{LogFormat, LogLevel};
 use rusty_conduit_engine::mitm::MIN_MITM_CERT_TTL;
 use thiserror::Error;
 
-use crate::{ForwardDirection, ForwardPreset, PortForward, SessionProfile};
+use crate::{ForwardDirection, ForwardPreset, ForwardProxyProtocol, PortForward, SessionProfile};
 
 /// Largest accepted TCP keepalive idle time / probe interval (Linux caps both at 32767s).
 pub(crate) const MAX_TCP_KEEPALIVE_DURATION: Duration = Duration::from_secs(32_767);
@@ -201,7 +201,10 @@ pub(crate) fn port_forward_problem_in(
     local_proxy: Option<(IpAddr, (u16, u16))>,
     remote_proxy: (IpAddr, (u16, u16)),
 ) -> Option<String> {
-    if forward.port == 0 {
+    // Without a listener, only a Proxy can use a forward, and only if it speaks a proxy protocol.
+    let routable = forward.direction == ForwardDirection::Local
+        && forward.proxy_protocol != ForwardProxyProtocol::None;
+    if !forward.listens() && !routable {
         return Some("choose a listen port from 1 to 65535".into());
     }
     if forward.dest_port == 0 {
@@ -210,7 +213,7 @@ pub(crate) fn port_forward_problem_in(
     if let Some(problem) = forward_host_problem(forward.dest_host.trim()) {
         return Some(problem.into());
     }
-    if !forward.enabled {
+    if !forward.enabled || !forward.listens() {
         return None;
     }
     let proxy = match forward.direction {

@@ -352,6 +352,15 @@ export function forwardHostError(raw: string): string | null {
 const bindsOverlap = (a: string, b: string): boolean =>
   a === b || a === "0.0.0.0" || a === "::" || b === "0.0.0.0" || b === "::";
 
+type ForwardKind = Pick<PortForward, "direction" | "proxy_protocol" | "port">;
+
+/** Whether Proxies can route through this forward, so it may have no listener. */
+export const isProxyForward = (f: Omit<ForwardKind, "port">): boolean =>
+  f.direction === "local" && f.proxy_protocol !== "none";
+
+/** A proxy forward with no listener on this computer. Only Proxies use it, over the tunnel. */
+export const isUpstreamOnly = (f: ForwardKind): boolean => isProxyForward(f) && f.port === 0;
+
 /** Field errors for each forward, keyed `forwards:<id>:<field>`. Mirrors `port_forward_problem`. */
 function portForwardErrors(
   errors: FieldErrors,
@@ -365,14 +374,18 @@ function portForwardErrors(
   profile.port_forwards.forEach((f: PortForward, index) => {
     const key = (field: string) => `forwards:${f.id}:${field}`;
     if (!isIpAddress(f.bind)) errors[key("bind")] = "Use an IP address, such as 127.0.0.1.";
-    if (!isPort(f.port)) errors[key("port")] = "Use a port from 1 to 65535.";
+    if (!isPort(f.port) && !isUpstreamOnly(f)) {
+      errors[key("port")] = isProxyForward(f)
+        ? "Use a port from 1 to 65535, or turn off the local port below."
+        : "Use a port from 1 to 65535.";
+    }
     if (!isPort(f.dest_port)) errors[key("dest_port")] = "Use a port from 1 to 65535.";
     const hostError = forwardHostError(f.dest_host);
     if (hostError) errors[key("dest_host")] = hostError;
     if (f.direction === "remote" && f.proxy_protocol !== "none") {
       errors[key("proxy_protocol")] = "Proxy protocol is only supported on local (-L) port forwards.";
     }
-    if (!f.enabled || errors[key("port")] || errors[key("bind")]) return;
+    if (!f.enabled || isUpstreamOnly(f) || errors[key("port")] || errors[key("bind")]) return;
 
     const [proxyBind, ports, side] =
       f.direction === "local"

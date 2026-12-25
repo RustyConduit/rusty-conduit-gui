@@ -386,6 +386,30 @@ describe("tunnelErrors", () => {
     assert.ok(tunnelErrors(twice)["forwards:l2:port"]);
   });
 
+  test("only a local proxy forward may have no listener", () => {
+    const t = validTunnel();
+    const fwd = (id: string, patch: object) => ({
+      id, enabled: true, direction: "local" as const, name: "", bind: "127.0.0.1", port: 0, dest_host: "proxy.internal", dest_port: 3128, proxy_protocol: "http" as const, ...patch,
+    });
+    assert.deepEqual(tunnelErrors({ ...t, port_forwards: [fwd("a", {}), fwd("b", { proxy_protocol: "socks5" })] }), {});
+    const bad = tunnelErrors({
+      ...t,
+      port_forwards: [
+        fwd("raw", { proxy_protocol: "none" }),
+        fwd("remote", { direction: "remote", proxy_protocol: "none" }),
+        fwd("blank", { port: Number.NaN }),
+        fwd("dest", { dest_port: 0 }),
+      ],
+    });
+    assert.deepEqual(Object.keys(bad).sort(), [
+      "forwards:blank:port",
+      "forwards:dest:dest_port",
+      "forwards:raw:port",
+      "forwards:remote:port",
+    ]);
+    assert.match(bad["forwards:blank:port"]!, /turn off the local port/);
+  });
+
   test("checks logging", () => {
     const t = validTunnel();
     assert.ok(tunnelErrors({ ...t, logging: { ...t.logging, level: "loud" } })["logging.level"]);

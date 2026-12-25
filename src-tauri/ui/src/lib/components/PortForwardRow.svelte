@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, errorMessage } from "../api";
-  import { forwardFlag } from "../portForwards";
+  import { forwardFlag, forwardLabel, hostPort } from "../portForwards";
   import { store } from "../stores.svelte";
   import type {
     ForwardDirection,
@@ -9,7 +9,7 @@
     PortConflict,
     PortForward,
   } from "../types";
-  import { isIpAddress, isLoopback, isPort } from "../validate";
+  import { isIpAddress, isLoopback, isPort, isProxyForward, isUpstreamOnly } from "../validate";
   import { chainEditor } from "./JumpChainBuilder.svelte";
   import PortField from "./PortField.svelte";
   import ProxySwitch from "./ProxySwitch.svelte";
@@ -32,8 +32,17 @@
     onSavePreset: () => void;
   }
 
-  let { forward, target, status, running, applied, lockedReason, onChange, onRemove, onSavePreset }: Props =
-    $props();
+  let {
+    forward,
+    target,
+    status,
+    running,
+    applied,
+    lockedReason,
+    onChange,
+    onRemove,
+    onSavePreset,
+  }: Props = $props();
 
   const uid = $props.id();
   const ed = chainEditor();
@@ -43,13 +52,19 @@
   const here = "this computer";
   const listenSide = $derived(local ? here : target);
   const connectSide = $derived(local ? target : here);
+  /** No listener on this computer: only Proxies use this forward, over the tunnel. */
+  const upstreamOnly = $derived(isUpstreamOnly(forward));
   const complete = $derived(
-    isIpAddress(forward.bind) && isPort(forward.port) && isPort(forward.dest_port) && !!forward.dest_host.trim(),
+    (upstreamOnly || (isIpAddress(forward.bind) && isPort(forward.port))) &&
+      isPort(forward.dest_port) &&
+      !!forward.dest_host.trim(),
   );
-  const flag = $derived(complete ? forwardFlag(forward) : null);
-  const exposed = $derived(isIpAddress(forward.bind) && !isLoopback(forward.bind));
+  const flag = $derived(complete && !upstreamOnly ? forwardFlag(forward) : null);
+  const exposed = $derived(!upstreamOnly && isIpAddress(forward.bind) && !isLoopback(forward.bind));
   const privileged = $derived(local && isPort(forward.port) && forward.port < 1024);
 
+  /** The port to go back to when listening is turned on again. */
+  let lastPort = Number.NaN;
   let copied = $state(false);
   let conflicts = $state.raw<PortConflict[]>([]);
   let checkError = $state<string | null>(null);
@@ -72,8 +87,24 @@
     if (direction === "remote") {
       if (!forward.dest_host.trim()) patch.dest_host = "localhost";
       if (forward.proxy_protocol !== "none") patch.proxy_protocol = "none";
+      if (upstreamOnly) patch.port = lastPort;
     }
     onChange(patch);
+  }
+
+  function setProtocol(proxy_protocol: ForwardProxyProtocol) {
+    // Raw TCP is only reachable through a listener.
+    onChange(proxy_protocol === "none" && upstreamOnly ? { proxy_protocol, port: lastPort } : { proxy_protocol });
+  }
+
+  function setListening(on: boolean) {
+    if (on) {
+      onChange({ port: lastPort });
+      return;
+    }
+    lastPort = isPort(forward.port) ? forward.port : Number.NaN;
+    // The hidden address must stay valid, and the On switch has nothing left to switch off.
+    onChange({ port: 0, enabled: true, ...(isIpAddress(forward.bind) ? {} : { bind: "127.0.0.1" }) });
   }
 
   // Only a local forward listens on this computer, so only it can clash with other sessions.
@@ -106,7 +137,9 @@
       {local ? "Local" : "Remote"} <small class="muted">{local ? "-L" : "-R"}{forward.name.trim() ? ` · ${forward.name.trim()}` : ""}</small>
     </h2>
     <div class="forward-actions">
-      {#if running && !applied}
+      {#if upstreamOnly && !status}
+        <span class="pill idle" title="Proxies use this forward through the tunnel. No port is open on this computer.">Upstream only</span>
+      {:else if running && (!applied || upstreamOnly)}
         <span class="pill muted" title="Save, then stop and start the session to use this change">Restart to apply</span>
       {:else if running && forward.enabled}
         {#if status?.error}
@@ -117,7 +150,9 @@
           <span class="pill muted" title="A remote forward listens while the session is connected">Waiting</span>
         {/if}
       {/if}
-      <ProxySwitch name={`Port forward ${forward.name || forward.port}`} on={forward.enabled} {lockedReason} onToggle={(enabled) => onChange({ enabled })} />
+      {#if !upstreamOnly}
+        <ProxySwitch name={`Port forward ${forwardLabel(forward)}`} on={forward.enabled} {lockedReason} onToggle={(enabled) => onChange({ enabled })} />
+      {/if}
       <button type="button" class="icon danger" title="Remove this forward" aria-label="Remove this forward" onclick={onRemove}>✕</button>
     </div>
   </div>
@@ -138,25 +173,27 @@
       </div>
       <label class="field grow">
         <span>Name <small class="muted">optional</small></span>
-        <input value={forward.name} placeholder={local ? "Database" : "Dev server"} oninput={(e) => onChange({ name: e.currentTarget.value })} />
+        <input value={forward.name} placeholder={local ? "(ie: Database, Web UI, Proxy, etc.)" : "(ie: Dev server, Webhook, etc.)"} oninput={(e) => onChange({ name: e.currentTarget.value })} />
       </label>
     </div>
 
     <div class="field-row">
-      <div class="field grow">
-        <label class="field">
-          Listen on {listenSide}
-          <input
-            value={forward.bind}
-            spellcheck="false"
-            aria-invalid={!!errors[key("bind")]}
-            oninput={(e) => onChange({ bind: e.currentTarget.value.trim() })}
-          />
-        </label>
-        {#if errors[key("bind")]}<span class="field-error">{errors[key("bind")]}</span>{/if}
-      </div>
-      <PortField label="Port" value={forward.port} error={errors[key("port")]} onValue={(port) => onChange({ port })} />
-      <span class="forward-arrow" aria-hidden="true">→</span>
+      {#if !upstreamOnly}
+        <div class="field grow">
+          <label class="field">
+            Listen on {listenSide}
+            <input
+              value={forward.bind}
+              spellcheck="false"
+              aria-invalid={!!errors[key("bind")]}
+              oninput={(e) => onChange({ bind: e.currentTarget.value.trim() })}
+            />
+          </label>
+          {#if errors[key("bind")]}<span class="field-error">{errors[key("bind")]}</span>{/if}
+        </div>
+        <PortField label="Port" value={forward.port} error={errors[key("port")]} onValue={(port) => onChange({ port })} />
+        <span class="forward-arrow" aria-hidden="true">→</span>
+      {/if}
       <div class="field grow">
         <label class="field">
           Connect to, from {connectSide}
@@ -181,7 +218,7 @@
             <select
               value={forward.proxy_protocol}
               aria-invalid={!!errors[key("proxy_protocol")]}
-              onchange={(e) => onChange({ proxy_protocol: e.currentTarget.value as ForwardProxyProtocol })}
+              onchange={(e) => setProtocol(e.currentTarget.value as ForwardProxyProtocol)}
             >
               <option value="none">None (raw TCP)</option>
               <option value="http">HTTP proxy</option>
@@ -195,9 +232,23 @@
           {/if}
         </div>
       </div>
+      {#if isProxyForward(forward)}
+        <label class="check">
+          <input type="checkbox" checked={!upstreamOnly} onchange={(e) => setListening(e.currentTarget.checked)} />
+          Open a local port
+          <small class="muted">not needed when only Proxies in this app use this forward</small>
+        </label>
+      {/if}
     {/if}
 
-    {#if complete}
+    {#if complete && upstreamOnly}
+      <p class="forward-summary">
+        <span>
+          Proxies that route to this forward reach the proxy at
+          <code>{hostPort(forward.dest_host, forward.dest_port)}</code> as seen from {connectSide}. No port is open on this computer.
+        </span>
+      </p>
+    {:else if complete}
       <p class="forward-summary">
         <span>
           Connections to <code>{forward.bind}:{forward.port}</code> on {listenSide} reach

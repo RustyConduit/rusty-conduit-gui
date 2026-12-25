@@ -10,6 +10,7 @@ import type {
   Tunnel,
   UpstreamProfile,
 } from "./types.ts";
+import { forwardLabel } from "./portForwards.ts";
 import {
   FORWARD_TARGET_PREFIX,
   TUNNEL_TARGET_PREFIX,
@@ -437,7 +438,7 @@ export function buildProfileOptionGroups(
     const tunnelName = tunnel.name.trim() || tunnel.id;
     for (const fwd of tunnel.port_forwards) {
       if (fwd.direction !== "local" || fwd.proxy_protocol === "none") continue;
-      const fwdLabel = fwd.name.trim() || String(fwd.port);
+      const fwdLabel = forwardLabel(fwd);
       forwardOptions.push({
         value: forwardTarget(tunnel.id, fwd.id),
         label: `${tunnelName} › ${fwdLabel} (${forwardProtocolLabel(fwd.proxy_protocol)})`,
@@ -499,7 +500,7 @@ function formatSingleTarget(
     );
     if (tunnel && fwd && fwd.proxy_protocol !== "none") {
       const tunnelName = tunnel.name.trim() || tunnel.id;
-      const fwdLabel = fwd.name.trim() || String(fwd.port);
+      const fwdLabel = forwardLabel(fwd);
       return `${tunnelName} › ${fwdLabel} (${forwardProtocolLabel(fwd.proxy_protocol)})`;
     }
     return `Unknown forward (${name})`;

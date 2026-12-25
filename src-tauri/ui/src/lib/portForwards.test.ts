@@ -2,6 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  forwardLabel,
   findForwardFlags,
   forwardFlag,
   forwardFromPreset,
@@ -76,6 +77,15 @@ describe("port forward specs", () => {
       found.map((f) => f.indices),
       [[1, 2], [3]],
     );
+  });
+});
+
+describe("forwardLabel", () => {
+  test("labels a forward by name, port, or destination", () => {
+    const f = newForward("local", { port: 1080, dest_host: "::1", dest_port: 3128, proxy_protocol: "socks5" });
+    assert.equal(forwardLabel({ ...f, name: " Corp " }), "Corp");
+    assert.equal(forwardLabel(f), "1080");
+    assert.equal(forwardLabel({ ...f, port: 0 }), "[::1]:3128");
   });
 });
 

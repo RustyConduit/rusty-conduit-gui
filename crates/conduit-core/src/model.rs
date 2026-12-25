@@ -422,7 +422,8 @@ pub struct PortForward {
     /// Listen address: on this machine for `Local`, on the target for `Remote`.
     #[serde(default = "default_bind")]
     pub bind: IpAddr,
-    /// Listen port, `1..=65535`.
+    /// Listen port, `1..=65535`. `0` opens no listener, which only a `Local` forward with a
+    /// proxy protocol may use: Proxies route through it inside the app, over the tunnel.
     pub port: u16,
     /// Host connected to: resolved by the target for `Local`, by this machine for `Remote`.
     pub dest_host: String,
@@ -463,6 +464,11 @@ impl PortForward {
     pub fn dest_host_unbracketed(&self) -> &str {
         let host = self.dest_host.trim();
         host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host)
+    }
+
+    /// Whether it opens a listener. See [`PortForward::port`].
+    pub fn listens(&self) -> bool {
+        self.port != 0
     }
 
     /// The listen address.
