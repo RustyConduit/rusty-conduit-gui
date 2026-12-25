@@ -2,10 +2,14 @@
 // every secret argument and uses documentation-only addresses (RFC 5737).
 
 import { ApiError } from "./api";
+import { withFilter } from "./blockLists";
 import type {
   AccessRecordView,
   AirSwitchCommitResult,
   AirSwitchPreview,
+  BlockListGroup,
+  BlockListView,
+  BlockedHost,
   CliTomlFormat,
   ImportedProfileSummary,
   TomlExportResult,
@@ -335,12 +339,18 @@ const proxyA: Proxy = {
     ],
   },
 };
-const proxyB: Proxy = {
-  ...blankProxyFields(),
-  id: PROXY_B,
-  name: "Direct",
-  listeners: { bind: "127.0.0.1", http_port: 3130, socks_port: 1082, max_connections: 4096 },
-};
+const proxyB = withFilter(
+  {
+    ...blankProxyFields(),
+    id: PROXY_B,
+    name: "Direct",
+    listeners: { bind: "127.0.0.1", http_port: 3130, socks_port: 1082, max_connections: 4096 },
+  },
+  {
+    filter: { block: ["*.tracker.example"] },
+    lists: ["hagezi-pro", "hagezi-tif", "hagezi-gambling", "stevenblack"],
+  },
+);
 
 function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapshot {
   const running = state.state === "running";
@@ -358,8 +368,8 @@ function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapsh
     config_generation: generation,
     override_profile: running ? state.override_profile : null,
     restart_required: running ? state.restart_required : false,
-    profile_counters: running ? { corp: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
-    rule_counters: running ? { intranet: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
+    profile_counters: running && p.id === PROXY_A ? { corp: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
+    rule_counters: running && p.id === PROXY_A ? { intranet: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
     referenced_tunnels: tunnelIdsOf(p),
   };
 }
@@ -370,6 +380,102 @@ let proxies: ProxyView[] = [
 ];
 
 let library: UpstreamProfile[] = [upstream("Corporate HTTP", { type: "http" }, "192.0.2.80", 8080)];
+
+// ---- Blocklists. ----
+
+/** The catalogue in `crates/conduit-core/src/block_lists.rs`: id, title, description, group, path. */
+const CATALOGUE: [string, string, string, BlockListGroup, string][] = [
+  ["hagezi-light", "Light", "Relaxed blocking of ads and trackers", "hagezi_multi", "hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"],
+  ["hagezi-normal", "Normal", "Relaxed to balanced blocking", "hagezi_multi", "hagezi/dns-blocklists/main/wildcard/multi-onlydomains.txt"],
+  ["hagezi-pro", "Pro", "Balanced blocking", "hagezi_multi", "hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt"],
+  ["hagezi-pro-plus", "Pro++", "Balanced to aggressive blocking", "hagezi_multi", "hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt"],
+  ["hagezi-ultimate", "Ultimate", "Aggressive blocking; may break sites", "hagezi_multi", "hagezi/dns-blocklists/main/wildcard/ultimate-onlydomains.txt"],
+  ["hagezi-tif", "Threat Intelligence Feeds", "Malware, phishing and scam sites; a large list", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt"],
+  ["hagezi-fake", "Fake", "Fake shops, scams and rip-offs", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/fake-onlydomains.txt"],
+  ["hagezi-popupads", "Pop-Up Ads", "Annoying and malicious pop-ups", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/popupads-onlydomains.txt"],
+  ["hagezi-bypass", "DoH/VPN/Tor/Proxy Bypass", "Encrypted DNS, VPN, Tor and proxy services, Tailscale included", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt"],
+  ["hagezi-nosafesearch", "Safesearch not supported", "Search engines without Safesearch", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/nosafesearch-onlydomains.txt"],
+  ["hagezi-dyndns", "Dynamic DNS", "Dynamic DNS services, such as duckdns.org", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/dyndns-onlydomains.txt"],
+  ["hagezi-hoster", "Badware Hoster", "Free hosting often used for malware", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/hoster-onlydomains.txt"],
+  ["hagezi-piracy", "Anti Piracy", "Piracy sites", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/anti.piracy-onlydomains.txt"],
+  ["hagezi-gambling", "Gambling", "Gambling sites; a large list", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/gambling-onlydomains.txt"],
+  ["hagezi-social", "Social Networks", "Facebook, Reddit, X and others", "hagezi_targeted", "hagezi/dns-blocklists/main/wildcard/social-onlydomains.txt"],
+  ["stevenblack", "Steven Black", "Ads and malware; blocks exact names only", "other", "StevenBlack/hosts/master/hosts"],
+  ["adguard-dns", "AdGuard DNS filter", "Ads and trackers; draws on EasyList and EasyPrivacy", "other", "AdguardTeam/AdGuardSDNSFilter/gh-pages/Filters/filter.txt"],
+];
+
+type ListCopy = Pick<BlockListView, "downloading" | "names" | "updated_at" | "checked_at" | "error">;
+
+const NO_COPY: ListCopy = { downloading: false, names: 0, updated_at: null, checked_at: null, error: null };
+const DOWNLOAD_MS = 2_500;
+/** Sizes of the lists that the picker calls large. */
+const LARGE_LISTS: Record<string, number> = { "hagezi-tif": 871_159, "hagezi-gambling": 742_217 };
+
+/** One list downloads until Update now, one failed, and two are ready. */
+const listCopies = new Map<string, ListCopy>([
+  ["hagezi-pro", { ...NO_COPY, names: 240_950, updated_at: now - 7_200, checked_at: now - 7_200 }],
+  ["hagezi-tif", { ...NO_COPY, downloading: true }],
+  ["hagezi-gambling", { ...NO_COPY, error: "Could not download: the connection timed out" }],
+  ["stevenblack", { ...NO_COPY, names: 93_512, updated_at: now - 90_000, checked_at: now - 3_600 }],
+]);
+
+/** The preview has no events; a new revision makes the store's poll load the lists again. */
+let configRevision = 0;
+
+const listsInUse = () => new Set(proxies.flatMap((p) => p.profile.block_lists ?? []));
+
+function mockBlockLists(): BlockListView[] {
+  const inUse = listsInUse();
+  return CATALOGUE.map(([id, title, description, group, path]) => ({
+    id,
+    title,
+    description,
+    group,
+    url: `https://raw.githubusercontent.com/${path}`,
+    homepage: `https://github.com/${path.split("/").slice(0, 2).join("/")}`,
+    in_use: inUse.has(id),
+    ...(listCopies.get(id) ?? NO_COPY),
+  }));
+}
+
+/** Every Proxy shows these hosts until Clear. */
+const BLOCKED_HOSTS: BlockedHost[] = [
+  { host: "a.ads.example.com", lists: ["hagezi-pro", "stevenblack"], count: 12, last_seen: Date.now() - 5_000 },
+  { host: "metrics.shop.example", lists: ["hagezi-pro"], count: 1, last_seen: Date.now() - 65_000 },
+  { host: "pixel.news.example", lists: ["hagezi-pro"], count: 1, last_seen: Date.now() - 130_000 },
+  { host: "cdn.tracker-with-a-rather-long-name.analytics.example.net", lists: ["stevenblack"], count: 1, last_seen: Date.now() - 900_000 },
+  { host: "telemetry.example.org", lists: ["hagezi-pro", "stevenblack"], count: 1, last_seen: Date.now() - 90_000_000 },
+];
+const clearedHosts = new Set<string>();
+
+async function downloadLists(ids: string[]): Promise<void> {
+  for (const id of ids) listCopies.set(id, { ...(listCopies.get(id) ?? NO_COPY), downloading: true, error: null });
+  configRevision += 1;
+  await new Promise((resolve) => setTimeout(resolve, DOWNLOAD_MS));
+  const at = Math.floor(Date.now() / 1000);
+  for (const id of ids) {
+    const names = listCopies.get(id)?.names || LARGE_LISTS[id] || 10_000 + CATALOGUE.findIndex(([known]) => known === id) * 4_321;
+    listCopies.set(id, { ...NO_COPY, names, updated_at: at, checked_at: at });
+  }
+  configRevision += 1;
+}
+
+/** Every list blocks `ads.example` and its subdomains here. */
+function mockListTest(result: FilterTestResult, args?: Record<string, unknown>): FilterTestResult {
+  const chosen = (args?.blockLists as string[] | undefined) ?? [];
+  const target = String(args?.target ?? "").trim();
+  const isException = ((args?.allowRules as string[] | undefined) ?? []).includes(target);
+  if (chosen.length === 0 || result.allowed !== true || isException) return result;
+  const lists = mockBlockLists().filter((list) => chosen.includes(list.id));
+  const names = (views: BlockListView[]) =>
+    views.map((list) => (list.group === "other" ? list.title : `HaGeZi ${list.title}`)).join(", ");
+  const ready = lists.filter((list) => list.names > 0);
+  const missing = lists.filter((list) => list.names === 0);
+  const blocked = ready.length > 0 && (target === "ads.example" || target.endsWith(".ads.example"));
+  const reason = `destination ${target} is ${blocked ? `blocked by ${names(ready)}` : "not in any blocklist"}`;
+  const note = missing.length > 0 ? ` (not checked: ${names(missing)}, not downloaded yet)` : "";
+  return { ...result, allowed: !blocked, reason: reason + note };
+}
 
 const v2Logs = (label: string): LogLine[] =>
   Array.from({ length: 40 }, (_, seq) => ({ seq, timestamp: now - 40 + seq, text: `INFO ${label} sample line ${seq}` }));
@@ -427,6 +533,8 @@ function saveProxy(p: Proxy, isNew: boolean): ProxySaveResult {
   const viewed: ProxyView = { profile: saved, snapshot };
   proxies = existing ? proxies.map((v) => (v.profile.id === saved.id ? viewed : v)) : [...proxies, viewed];
   refreshTunnelUsage();
+  const missing = (saved.block_lists ?? []).filter((id) => !listCopies.has(id));
+  if (missing.length > 0) void downloadLists(missing);
   return structuredClone({ profile: saved, snapshot, reloaded, reload_error: null });
 }
 
@@ -816,7 +924,7 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       } satisfies StateSummary;
     case "get_runtime_snapshots":
       return {
-        config_revision: 0,
+        config_revision: configRevision,
         vault: { ...vault },
         proxies: proxies.map((p) => structuredClone(p.snapshot)),
         tunnels: tunnels.map((t) => structuredClone(t.snapshot)),
@@ -1002,7 +1110,16 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
     case "check_port_conflicts":
       return mockPortConflicts(args);
     case "test_filter_rules":
-      return mockFilterTest(args);
+      return mockListTest(mockFilterTest(args), args);
+    case "list_block_lists":
+      return mockBlockLists();
+    case "get_blocked_hosts":
+      return findProxy({ id: args?.proxyId }) && !clearedHosts.has(String(args?.proxyId)) ? BLOCKED_HOSTS : [];
+    case "clear_blocked_hosts":
+      clearedHosts.add(findProxy({ id: args?.proxyId }).profile.id);
+      return null;
+    case "refresh_block_lists":
+      return downloadLists([...listsInUse()]).then(mockBlockLists);
     case "check_openssh_binary":
       return mockOpensshCheck(args);
     case "export_config": {

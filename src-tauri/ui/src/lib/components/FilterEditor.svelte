@@ -1,9 +1,26 @@
 <script lang="ts">
   import { api, errorMessage } from "../api";
-  import type { FilterTestResult } from "../types";
+  import { exceptionsFor, hasSubdomains, type ProxyFilterMode } from "../blockLists";
+  import type { FilterTestResult, ProxyId } from "../types";
   import { filterRuleError, type FieldErrors } from "../validate";
+  import BlockListPicker from "./BlockListPicker.svelte";
+  import BlockedSites from "./BlockedSites.svelte";
 
-  type Mode = "off" | "allow" | "block" | "block_except";
+  type Mode = ProxyFilterMode;
+
+  /** A Proxy's stored mode and its blocklists. */
+  interface ProxyLists {
+    mode: Mode;
+    chosen: readonly string[];
+    onMode: (mode: Mode) => void;
+    onChange: (chosen: string[]) => void;
+    /** The saved Proxy, when it uses lists: only then can they have blocked something. */
+    blockedFor: ProxyId | null;
+    /** The Filter tab is the open one. */
+    visible: boolean;
+    running: boolean;
+    onAllow: (host: string, includeSubdomains: boolean) => boolean;
+  }
 
   interface Props {
     title: string;
@@ -14,9 +31,11 @@
     /** Where this list's errors live in `errors`. Defaults to `filters.<scope>.`. */
     errorPrefix?: string;
     onChange: (allow: string[], block: string[]) => void;
+    /** Only a Proxy has blocklists. With them the mode is the stored one instead of a guess. */
+    lists?: ProxyLists;
   }
 
-  let { title, scope, allow, block, errors, errorPrefix, onChange }: Props = $props();
+  let { title, scope, allow, block, errors, errorPrefix, onChange, lists }: Props = $props();
 
   const prefix = $derived(errorPrefix ?? `filters.${scope}.`);
 
@@ -34,7 +53,7 @@
   /** Rules cleared by a mode switch, so switching back in this editor restores them. */
   let stash: { allow: string[]; block: string[] } = { allow: [], block: [] };
 
-  const mode = $derived<Mode>(
+  const guessedMode = $derived<Mode>(
     allow.length > 0 && block.length > 0
       ? "block_except"
       : picked === "block_except" && (allow.length > 0 || block.length > 0)
@@ -45,12 +64,18 @@
             ? "block"
             : picked,
   );
+  const mode = $derived<Mode>(lists ? lists.mode : guessedMode);
+  /** The Blocklist modes of a Proxy show the lists in their own card, above the user's rules. */
+  const showLists = $derived(!!lists && (mode === "block" || mode === "block_except"));
+  /** Derived, so that a change of the other `lists` fields does not drop a test result. */
+  const chosen = $derived(lists?.chosen);
   const rules = $derived(mode === "allow" ? allow : mode === "block" ? block : []);
 
   let ruleText = $state("");
   let ruleError = $state<string | null>(null);
   let exceptionText = $state("");
   let exceptionError = $state<string | null>(null);
+  let includeSubdomains = $state(true);
   let bulkText = $state("");
   let bulkNote = $state<string | null>(null);
   let target = $state("");
@@ -67,14 +92,18 @@
   }
 
   function setMode(next: Mode) {
+    ruleError = null;
+    exceptionError = null;
+    bulkNote = null;
+    if (lists) {
+      lists.onMode(next);
+      return;
+    }
     stash = {
       allow: allow.length > 0 || mode === "allow" || mode === "block_except" ? allow : stash.allow,
       block: block.length > 0 || mode === "block" || mode === "block_except" ? block : stash.block,
     };
     picked = next;
-    ruleError = null;
-    exceptionError = null;
-    bulkNote = null;
     if (next === "off") onChange([], []);
     else if (next === "allow") onChange(allow.length > 0 ? allow : stash.allow, []);
     else if (next === "block") onChange([], block.length > 0 ? block : stash.block);
@@ -93,6 +122,18 @@
       return;
     }
     const existingList = list === "allow" ? allow : block;
+    // A Proxy's plain exception can bring its subdomains, as Allow on a blocked site does.
+    if (lists && isException && includeSubdomains && hasSubdomains(rule)) {
+      const added = exceptionsFor(rule, true, existingList);
+      if (added.length === 0) {
+        exceptionError = "That site and its subdomains are already in the list.";
+        return;
+      }
+      setRules(list, [...existingList, ...added]);
+      exceptionText = "";
+      exceptionError = null;
+      return;
+    }
     if (existingList.some((existing) => ruleKey(existing) === ruleKey(rule))) {
       const dup = "That rule is already in the list.";
       if (isException) exceptionError = dup;
@@ -153,8 +194,8 @@
     try {
       const outcome =
         mode === "block_except"
-          ? await api.testFilterRules("block_except", block, target, allow)
-          : await api.testFilterRules(mode === "block" ? "block" : "allow", rules, target);
+          ? await api.testFilterRules("block_except", block, target, allow, lists?.chosen)
+          : await api.testFilterRules(mode === "block" ? "block" : "allow", rules, target, undefined, lists?.chosen);
       if (run === testRun) result = outcome;
     } catch (error) {
       if (run === testRun) testError = errorMessage(error);
@@ -168,6 +209,7 @@
     void mode;
     void allow;
     void block;
+    void chosen;
     void target;
     testRun += 1;
     testing = false;
@@ -176,22 +218,12 @@
   });
 </script>
 
-<section class="card" aria-labelledby={`${uid}-heading`}>
-  <h2 id={`${uid}-heading`}>{title}</h2>
-
-  <div class="segmented" role="group" aria-label={`${title} mode`}>
-    {#each MODES as option (option.value)}
-      <button type="button" aria-pressed={mode === option.value} onclick={() => setMode(option.value)}>
-        {option.label}
-      </button>
-    {/each}
-  </div>
-
+{#snippet editor()}
   {#if mode === "off"}
     <p class="muted">No filter. Every destination is allowed.</p>
   {:else if mode === "block_except"}
     <p class="muted">
-      Destinations in the blocklist are blocked unless they match an exception in the allowlist
+      Destinations in the {lists ? "blocklists above and in your own blocklist" : "blocklist"} are blocked unless they match an exception in the allowlist
       (for example, block <code>*.domain.net</code> and allow <code>test.domain.net</code>).
     </p>
 
@@ -249,14 +281,19 @@
         aria-invalid={!!exceptionError}
         oninput={() => (exceptionError = null)}
       />
+      {#if lists && hasSubdomains(exceptionText)}
+        <label class="check subdomains"><input type="checkbox" bind:checked={includeSubdomains} /> Include subdomains</label>
+      {/if}
       <button type="submit" disabled={!exceptionText.trim()}>Add exception</button>
     </form>
     {#if exceptionError}<span class="field-error" role="alert">{exceptionError}</span>{/if}
   {:else}
     {@const activeList = mode === "allow" ? "allow" : "block"}
     <p class="muted">
-      {mode === "allow" ? "Only these destinations are allowed." : "These destinations are blocked."}
-      {#if rules.length === 0}An empty list means no filter is active.{/if}
+      {mode === "allow" ? "Only these destinations are allowed." : showLists ? "These destinations are blocked too." : "These destinations are blocked."}
+      {#if rules.length === 0}
+        {#if !lists?.chosen.length}An empty list means no filter is active.{:else}The lists above still block.{/if}
+      {/if}
     </p>
 
     {#if rules.length > 0}
@@ -326,4 +363,39 @@
     {/if}
     {#if testError}<p class="field-error">Could not test: {testError}</p>{/if}
   </div>
+{/snippet}
+
+<section class="card" aria-labelledby={`${uid}-heading`}>
+  <h2 id={`${uid}-heading`}>{title}</h2>
+
+  <div class="segmented" role="group" aria-label={`${title} mode`}>
+    {#each MODES as option (option.value)}
+      <button type="button" aria-pressed={mode === option.value} onclick={() => setMode(option.value)}>
+        {option.label}
+      </button>
+    {/each}
+  </div>
+
+  {#if !showLists}{@render editor()}{/if}
 </section>
+
+{#if lists && showLists}
+  <BlockListPicker chosen={lists.chosen} error={errors[`${prefix}block_lists`]} onChange={lists.onChange} />
+  {#if lists.blockedFor !== null}
+    <BlockedSites proxyId={lists.blockedFor} visible={lists.visible} running={lists.running} onAllow={lists.onAllow} />
+  {/if}
+
+  <section class="card" aria-labelledby={`${uid}-own`}>
+    <h2 id={`${uid}-own`}>Your own rules</h2>
+    {@render editor()}
+  </section>
+{/if}
+
+<style>
+  .subdomains {
+    min-height: 28px;
+  }
+  .subdomains input {
+    flex: none;
+  }
+</style>

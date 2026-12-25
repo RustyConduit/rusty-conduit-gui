@@ -11,8 +11,8 @@
 //!
 //! Secrets are never written. A vaulted upstream password is exported as
 //! `password_env = "CONDUIT_UPSTREAM_<PROFILE>_PASSWORD"`; vault keys, SSH passwords, and jump
-//! hosts are listed as `~/.ssh/config` setup notes; MITM CAs (kept in the Vault) are listed as
-//! notes too. Imported inline passwords never stay in the [`Proxy`].
+//! hosts are listed as `~/.ssh/config` setup notes; MITM CAs (kept in the Vault) and
+//! subscribed blocklists are listed as notes too. Imported inline passwords never stay in the [`Proxy`].
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -25,6 +25,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::airswitch_import::ExtractedSecret;
+use crate::block_lists::{block_list, BlockListGroup};
 use crate::model::{
     AuthMethod, ForwardProxyProtocol, HopEntry, HostProfile, LoggingConfig, MitmConfig, PortForward,
     MitmUpstreamTlsMode, OpenSshOptions, ReverseConfig, TunnelConfig,
@@ -217,6 +218,9 @@ struct ConduitFile {
     allow: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block: Option<Vec<String>>,
+    /// Paths of blocklist files; accepted on import with a warning, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_lists: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     socks_block_web: Option<bool>,
     /// Custom error page template; accepted on import, never written.
@@ -312,6 +316,9 @@ struct SshFile {
     allow: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block: Option<Vec<String>>,
+    /// Paths of blocklist files; accepted on import with a warning, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_lists: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     socks_block_web: Option<bool>,
     /// Custom error page template; accepted on import, never written.
@@ -430,6 +437,9 @@ struct SwitchFile {
     allow: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block: Option<Vec<String>>,
+    /// Paths of blocklist files; accepted on import with a warning, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_lists: Option<Vec<String>>,
     /// Deprecated `[filter]` table; read on import, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filter: Option<SwitchFilter>,
@@ -482,30 +492,79 @@ fn format_duration(d: Duration) -> String {
     humantime::format_duration(d).to_string()
 }
 
+/// The filter keys of a file. A CLI that uses `block_lists` reads `allow` without `block` as
+/// exceptions to the lists, never as an allowlist, so the import does the same. The app cannot use
+/// the list files themselves: it only uses the lists it downloads.
 fn filter_of(
-    _cli: &'static str,
     allow: Option<Vec<String>>,
     block: Option<Vec<String>>,
-) -> Result<GlobalFilterConfig, TomlImportError> {
+    block_lists: Option<Vec<String>>,
+    warnings: &mut Vec<String>,
+) -> GlobalFilterConfig {
     let allow = allow.filter(|a| !a.is_empty());
     let block = block.filter(|b| !b.is_empty());
-    match (allow, block) {
-        (Some(allow), Some(block)) => Ok(GlobalFilterConfig::BlockExcept { block, allow }),
-        (Some(a), None) => Ok(GlobalFilterConfig::Allow(a)),
-        (None, Some(b)) => Ok(GlobalFilterConfig::Block(b)),
-        (None, None) => Ok(GlobalFilterConfig::Off),
+    let has_lists = block_lists.is_some_and(|files| !files.is_empty());
+    let filter = match (allow, block) {
+        (Some(allow), Some(block)) => GlobalFilterConfig::BlockExcept { block, allow },
+        (Some(allow), None) if has_lists => {
+            GlobalFilterConfig::BlockExcept { block: Vec::new(), allow }
+        }
+        (Some(a), None) => GlobalFilterConfig::Allow(a),
+        (None, Some(b)) => GlobalFilterConfig::Block(b),
+        (None, None) => GlobalFilterConfig::Off,
+    };
+    if has_lists {
+        let mut warning =
+            "block_lists: the app downloads its own lists; pick them on the Filter tab".to_string();
+        if matches!(&filter, GlobalFilterConfig::BlockExcept { block, .. } if block.is_empty()) {
+            warning.push_str(
+                ". Until then nothing is blocked, and the allow rules are kept as exceptions",
+            );
+        }
+        warnings.push(warning);
     }
+    filter
 }
 
-fn filter_to_file(filter: &GlobalFilterConfig) -> (Option<Vec<String>>, Option<Vec<String>>) {
-    match filter {
+/// The `allow` and `block` keys for an exported Proxy. Blocklists, and exceptions that only apply
+/// to them, are left for the user: a CLI needs the lists as files, and `allow` alone would be an
+/// allowlist that denies every other site.
+fn filter_to_file(
+    proxy: &Proxy,
+    notes: &mut Vec<String>,
+) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    if !proxy.block_lists.is_empty() {
+        let lists: Vec<String> = proxy.block_lists.iter().map(|id| list_and_url(id)).collect();
+        notes.push(format!(
+            "Blocklists are not exported: download {} and add the files as a top-level \
+             `block_lists = [\"<file>\", ...]`, in a CLI version that has this key",
+            lists.join(", ")
+        ));
+    }
+    match &proxy.filter {
         GlobalFilterConfig::Off => (None, None),
         GlobalFilterConfig::Allow(a) => (Some(a.clone()), None),
         GlobalFilterConfig::Block(b) => (None, Some(b.clone())),
+        GlobalFilterConfig::BlockExcept { block, allow } if block.is_empty() => {
+            if !allow.is_empty() {
+                notes.push(format!(
+                    "Exceptions are not exported, because `allow` alone would deny every other \
+                     site: add `allow = {allow:?}` only together with `block_lists`"
+                ));
+            }
+            (None, None)
+        }
         GlobalFilterConfig::BlockExcept { block, allow } => {
             (Some(allow.clone()), Some(block.clone()))
         }
     }
+}
+
+/// `HaGeZi Pro (https://...)`. HaGeZi's own titles, such as "Pro", say too little.
+fn list_and_url(id: &str) -> String {
+    let Some(list) = block_list(id) else { return id.to_string() };
+    let project = if list.group == BlockListGroup::Other { "" } else { "HaGeZi " };
+    format!("{project}{} (https://raw.githubusercontent.com/{})", list.title, list.path)
 }
 
 fn logging_of(file: Option<LoggingFile>) -> LoggingConfig {
@@ -706,7 +765,7 @@ pub fn import_rusty_conduit_toml(
         name: name.to_string(),
         listeners: listeners_of(f.bind, f.http_port, f.socks_port, f.max_connections),
         network: network_of(CLI, &None, &f.tcp_keepalive, &f.tcp_keepalive_interval, f.tcp_keepalive_retries)?,
-        filter: filter_of(CLI, f.allow, f.block)?,
+        filter: filter_of(f.allow, f.block, f.block_lists, &mut warnings),
         socks_block_web,
         mitm: mitm_of(f.mitm, &mut warnings),
         logging: logging_of(f.logging),
@@ -735,7 +794,7 @@ pub fn export_rusty_conduit_toml(proxy: &Proxy) -> Result<TomlExport, TomlExport
         )));
     }
     let mut notes = Vec::new();
-    let (allow, block) = filter_to_file(&proxy.filter);
+    let (allow, block) = filter_to_file(proxy, &mut notes);
     let l = &proxy.listeners;
     let n = &proxy.network;
     let file = ConduitFile {
@@ -748,6 +807,7 @@ pub fn export_rusty_conduit_toml(proxy: &Proxy) -> Result<TomlExport, TomlExport
         tcp_keepalive_retries: Some(n.tcp_keepalive_retries),
         allow,
         block,
+        block_lists: None,
         socks_block_web: proxy.socks_block_web.then_some(true),
         error_page: None,
         mitm: proxy.mitm.as_ref().map(|m| mitm_to_file(m, &mut notes)),
@@ -943,7 +1003,7 @@ pub fn import_rusty_conduit_ssh_toml(
     };
 
     let listeners = listeners_of(f.bind, f.http_port, f.socks_port, f.max_connections);
-    let filter = filter_of(CLI, f.allow, f.block)?;
+    let filter = filter_of(f.allow, f.block, f.block_lists, &mut warnings);
     let socks_block_web = f.socks_block_web.unwrap_or(false);
     let mitm = mitm_of(f.mitm, &mut warnings);
     let proxy = if listeners.http_port == 0 && listeners.socks_port == 0 {
@@ -1137,7 +1197,7 @@ pub fn export_rusty_conduit_ssh_toml(
         block: (!r.reverse_block.is_empty()).then(|| r.reverse_block.clone()),
     });
 
-    let (allow, block) = filter_to_file(&proxy.filter);
+    let (allow, block) = filter_to_file(proxy, &mut notes);
     let l = &proxy.listeners;
     let n = &proxy.network;
     let file = SshFile {
@@ -1150,6 +1210,7 @@ pub fn export_rusty_conduit_ssh_toml(
         tcp_keepalive_retries: Some(n.tcp_keepalive_retries),
         allow,
         block,
+        block_lists: None,
         socks_block_web: proxy.socks_block_web.then_some(true),
         error_page: None,
         ssh: Some(ssh),
@@ -1240,8 +1301,12 @@ pub fn import_rusty_conduit_switch_toml(
     if legacy_filter.allow.is_some() || legacy_filter.block.is_some() {
         deprecated.push("`[filter]`");
     }
-    let filter =
-        filter_of(CLI, f.allow.or(legacy_filter.allow), f.block.or(legacy_filter.block))?;
+    let filter = filter_of(
+        f.allow.or(legacy_filter.allow),
+        f.block.or(legacy_filter.block),
+        f.block_lists,
+        &mut warnings,
+    );
     let socks_block_web = f.socks_block_web.unwrap_or(false);
     if switch_uses_cert_cache_max(toml_str) {
         deprecated.push("`mitm.cert_cache_max`");
@@ -1588,7 +1653,7 @@ pub fn export_rusty_conduit_switch_toml(
     let mut routing = proxy.routing.clone();
     rewrite_routing(&mut routing, &synthetic);
 
-    let (allow, block) = filter_to_file(&proxy.filter);
+    let (allow, block) = filter_to_file(proxy, &mut notes);
     let l = &proxy.listeners;
     let n = &proxy.network;
     let file = SwitchFile {
@@ -2307,6 +2372,182 @@ inherit = true
         ];
         for toml in exports {
             assert!(!toml.contains("error_page"), "{toml}");
+        }
+    }
+
+    #[test]
+    fn toml_io_imports_accept_block_lists_with_a_warning() {
+        const WARNING: &str =
+            "block_lists: the app downloads its own lists; pick them on the Filter tab";
+        let line = "block_lists = [\"/etc/lists/pro.txt\", \"hosts\"]\n";
+        let warned = |w: &[String]| w.iter().filter(|w| w.starts_with(WARNING)).count() == 1;
+
+        let conduit = import_rusty_conduit_toml(&format!("{line}{CONDUIT_TOML}"), "c").unwrap();
+        assert!(warned(&conduit.warnings), "{:?}", conduit.warnings);
+        let ssh = import_rusty_conduit_ssh_toml(&format!("{line}{SSH_TOML}"), "s").unwrap();
+        assert!(warned(&ssh.warnings), "{:?}", ssh.warnings);
+        // External TOML mode reads linked files with the same function.
+        let switch = import_rusty_conduit_switch_toml(&format!("{line}{SWITCH_TOML}"), "w").unwrap();
+        assert!(warned(&switch.warnings), "{:?}", switch.warnings);
+        for proxy in [&conduit.proxy, ssh.proxy.as_ref().unwrap(), &switch.proxy] {
+            assert!(proxy.block_lists.is_empty());
+        }
+
+        for (format, text) in [
+            (CliTomlFormat::RustyConduit, CONDUIT_TOML),
+            (CliTomlFormat::RustyConduitSsh, SSH_TOML),
+            (CliTomlFormat::RustyConduitSwitch, SWITCH_TOML),
+        ] {
+            assert_eq!(detect_cli_toml_format(&format!("{line}{text}")), format);
+            // Only this key is accepted: other unknown keys are still rejected.
+            let typo = format!("block_list = []\n{text}");
+            assert!(matches!(import_cli_toml(&typo, format, "x"), Err(TomlImportError::Parse { .. })));
+        }
+        let empty = import_rusty_conduit_toml("block_lists = []", "e").unwrap();
+        assert!(empty.warnings.is_empty(), "{:?}", empty.warnings);
+    }
+
+    /// The imported Proxy and warnings of any format.
+    fn import_any(text: &str, format: CliTomlFormat) -> (Proxy, Vec<String>) {
+        match import_cli_toml(text, format, "x").unwrap() {
+            CliTomlImport::RustyConduit(i) => (i.proxy, i.warnings),
+            CliTomlImport::RustyConduitSsh(i) => (i.proxy.unwrap(), i.warnings),
+            CliTomlImport::RustyConduitSwitch(i) => (i.proxy, i.warnings),
+        }
+    }
+
+    /// Each format with the rest of a file that it needs.
+    const FORMATS: [(CliTomlFormat, &str); 3] = [
+        (CliTomlFormat::RustyConduit, ""),
+        (CliTomlFormat::RustyConduitSsh, "[ssh]\ntarget = \"bob@h\"\n"),
+        (CliTomlFormat::RustyConduitSwitch, "[routing]\ndefault = \"direct\"\n"),
+    ];
+
+    #[test]
+    fn toml_io_allow_next_to_block_lists_imports_as_exceptions() {
+        const PLAIN: &str =
+            "block_lists: the app downloads its own lists; pick them on the Filter tab";
+        const KEPT: &str = "block_lists: the app downloads its own lists; pick them on the \
+                            Filter tab. Until then nothing is blocked, and the allow rules are \
+                            kept as exceptions";
+        let allow = || vec!["ok.example".to_string()];
+        let block = || vec!["*.bad.example".to_string()];
+        let cases = [
+            (
+                "allow = [\"ok.example\"]\nblock_lists = [\"l.txt\"]\n",
+                GlobalFilterConfig::BlockExcept { block: Vec::new(), allow: allow() },
+                Some(KEPT),
+            ),
+            (
+                "allow = [\"ok.example\"]\nblock = []\nblock_lists = [\"l.txt\"]\n",
+                GlobalFilterConfig::BlockExcept { block: Vec::new(), allow: allow() },
+                Some(KEPT),
+            ),
+            (
+                "allow = [\"ok.example\"]\nblock = [\"*.bad.example\"]\nblock_lists = [\"l.txt\"]\n",
+                GlobalFilterConfig::BlockExcept { block: block(), allow: allow() },
+                Some(PLAIN),
+            ),
+            ("block_lists = [\"l.txt\"]\n", GlobalFilterConfig::Off, Some(PLAIN)),
+            ("allow = [\"ok.example\"]\n", GlobalFilterConfig::Allow(allow()), None),
+            (
+                "allow = [\"ok.example\"]\nblock_lists = []\n",
+                GlobalFilterConfig::Allow(allow()),
+                None,
+            ),
+        ];
+        for (format, rest) in FORMATS {
+            for (keys, filter, warning) in &cases {
+                let (mut proxy, warnings) = import_any(&format!("{keys}{rest}"), format);
+                assert_eq!(&proxy.filter, filter, "{}: {keys}", format.cli_name());
+                let expected: Vec<&str> = warning.iter().copied().collect();
+                assert_eq!(warnings, expected, "{}: {keys}", format.cli_name());
+                if warning.is_some() {
+                    // The warning's advice works: lists can be picked now.
+                    proxy.block_lists = vec!["hagezi-pro".into()];
+                    let tunnels: Vec<TunnelId> = proxy
+                        .profiles
+                        .iter()
+                        .filter_map(|p| match p.kind {
+                            UpstreamKind::Tunnel { tunnel_id } => Some(tunnel_id),
+                            _ => None,
+                        })
+                        .collect();
+                    validate_proxy(&proxy, &tunnels, &[]).unwrap();
+                }
+            }
+        }
+        let legacy = "block_lists = [\"l.txt\"]\n[filter]\nallow = [\"ok.example\"]\n";
+        let (proxy, _) = import_any(legacy, CliTomlFormat::RustyConduitSwitch);
+        assert_eq!(
+            proxy.filter,
+            GlobalFilterConfig::BlockExcept { block: Vec::new(), allow: allow() }
+        );
+    }
+
+    #[test]
+    fn toml_io_exports_name_the_blocklists_and_never_turn_exceptions_into_an_allowlist() {
+        let (tunnel, ssh_proxy) = ssh_pair();
+        for (format, _) in FORMATS {
+            let mut proxy = match format {
+                CliTomlFormat::RustyConduit => direct_proxy(),
+                _ => ssh_proxy.clone(),
+            };
+            let export = |p: &Proxy| export_cli_toml(format, p, std::slice::from_ref(&tunnel)).unwrap();
+            let filter_keys = |toml: &str| {
+                let table = toml.parse::<toml::Table>().unwrap();
+                assert!(!table.contains_key("block_lists"), "{toml}");
+                (table.contains_key("allow"), table.contains_key("block"))
+            };
+            let about = |out: &TomlExport, what: &str| {
+                out.notes.iter().filter(|n| n.contains(what)).cloned().collect::<Vec<_>>()
+            };
+
+            proxy.block_lists = vec!["hagezi-pro".into(), "stevenblack".into()];
+            proxy.filter = GlobalFilterConfig::BlockExcept {
+                block: Vec::new(),
+                allow: vec!["ok.example".into(), "*.ok.example".into()],
+            };
+            let out = export(&proxy);
+            assert_eq!(filter_keys(&out.toml), (false, false), "{}", out.toml);
+            assert_eq!(
+                about(&out, "Blocklists"),
+                ["Blocklists are not exported: download HaGeZi Pro \
+                  (https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt), \
+                  Steven Black (https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts) \
+                  and add the files as a top-level `block_lists = [\"<file>\", ...]`, in a CLI \
+                  version that has this key"]
+            );
+            let exceptions = about(&out, "Exceptions");
+            assert_eq!(exceptions.len(), 1);
+            let keys = "allow = [\"ok.example\", \"*.ok.example\"]";
+            assert!(exceptions[0].contains(keys), "{exceptions:?}");
+            assert_eq!(import_any(&out.toml, format).0.filter, GlobalFilterConfig::Off);
+            // Following both notes gives the exceptions back.
+            let completed = format!("{keys}\nblock_lists = [\"pro.txt\"]\n{}", out.toml);
+            assert_eq!(import_any(&completed, format).0.filter, proxy.filter);
+
+            // Own block rules keep both keys, and only the lists need a note.
+            proxy.filter = GlobalFilterConfig::BlockExcept {
+                block: vec!["*.bad.example".into()],
+                allow: vec!["ok.bad.example".into()],
+            };
+            let out = export(&proxy);
+            assert_eq!(filter_keys(&out.toml), (true, true), "{}", out.toml);
+            assert_eq!((about(&out, "Blocklists").len(), about(&out, "Exceptions").len()), (1, 0));
+
+            // Exceptions without lists are not an allowlist either.
+            proxy.block_lists.clear();
+            proxy.filter =
+                GlobalFilterConfig::BlockExcept { block: Vec::new(), allow: vec!["ok.example".into()] };
+            let out = export(&proxy);
+            assert_eq!(filter_keys(&out.toml), (false, false), "{}", out.toml);
+            assert_eq!((about(&out, "Blocklists").len(), about(&out, "Exceptions").len()), (0, 1));
+
+            proxy.filter = GlobalFilterConfig::Allow(vec!["ok.example".into()]);
+            let out = export(&proxy);
+            assert_eq!(filter_keys(&out.toml), (true, false), "{}", out.toml);
+            assert_eq!((about(&out, "Blocklists").len(), about(&out, "Exceptions").len()), (0, 0));
         }
     }
 

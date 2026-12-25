@@ -51,10 +51,21 @@
 
 <script lang="ts">
   import { tick } from "svelte";
+  import {
+    EMPTY_STASH,
+    filterFor,
+    filterMode,
+    filterRules,
+    withException,
+    withFilter,
+    withMode,
+    type FilterStash,
+    type ProxyFilterMode,
+  } from "../blockLists";
   import { clientTraffic } from "../format";
   import { formatTargetLabel, sameItems } from "../routingRows";
   import { NEW_SESSION_ID, store, type ProxyQuickAction } from "../stores.svelte";
-  import type { GlobalFilterConfig, Proxy, ProxyTrafficSnapshot } from "../types";
+  import type { Proxy, ProxyTrafficSnapshot } from "../types";
   import FilterEditor from "./FilterEditor.svelte";
   import MitmTab from "./MitmTab.svelte";
   import ProxyImportExportTab from "./ProxyImportExportTab.svelte";
@@ -187,28 +198,53 @@
     quickAction = { kind: "test_route", proxyId: id, host: "", inbound: "http", nonce: localNonce };
   }
 
-  function filterLists(filter: GlobalFilterConfig): { allow: string[]; block: string[] } {
-    if (filter === "off") return { allow: [], block: [] };
-    if ("block_except" in filter) return { allow: filter.block_except.allow, block: filter.block_except.block };
-    return "allow" in filter ? { allow: filter.allow, block: [] } : { allow: [], block: filter.block };
+  /** What a mode switch cleared; see `withMode`. This editor is recreated for each Proxy. */
+  let filterStash: FilterStash = EMPTY_STASH;
+
+  function setFilterMode(mode: ProxyFilterMode) {
+    store.updateProxyDraft((p) => {
+      const next = withMode({ filter: p.filter, lists: p.block_lists ?? [] }, mode, filterStash);
+      filterStash = next.stash;
+      return withFilter(p, next);
+    });
   }
 
-  function setFilter(allow: string[], block: string[]) {
-    const filter: GlobalFilterConfig =
-      allow.length > 0 && block.length > 0
-        ? { block_except: { block, allow } }
-        : allow.length > 0
-          ? { allow }
-          : block.length > 0
-            ? { block }
-            : "off";
-    store.updateProxyDraft((p) => ({ ...p, filter }));
+  function setRules(allow: string[], block: string[]) {
+    store.updateProxyDraft((p) => {
+      const lists = p.block_lists ?? [];
+      return withFilter(p, { filter: filterFor(filterMode(p.filter, lists), allow, block), lists });
+    });
+  }
+
+  const blockedFor = $derived(saved?.profile.block_lists?.length ? saved.profile.id : null);
+  const isRunning = $derived(running !== null);
+
+  /** Adds an exception for a blocked site. Returns false when it was there already. */
+  function allowSite(host: string, includeSubdomains: boolean): boolean {
+    let added = false;
+    store.updateProxyDraft((p) => {
+      const current = { filter: p.filter, lists: p.block_lists ?? [] };
+      const next = withException(current, host, includeSubdomains, filterStash);
+      added = filterRules(next.filter).allow.length > filterRules(p.filter).allow.length;
+      filterStash = next.stash;
+      return withFilter(p, next);
+    });
+    return added;
+  }
+
+  function setBlockLists(lists: string[]) {
+    store.updateProxyDraft((p) => {
+      // Stored as Blocklist from now on, so removing the last list does not turn the filter off.
+      const { allow, block } = filterRules(p.filter);
+      return withFilter(p, { filter: filterFor(filterMode(p.filter, p.block_lists ?? []), allow, block), lists });
+    });
   }
 </script>
 
 {#if draft}
   {@const proxy = draft as Proxy}
-  {@const lists = filterLists(proxy.filter)}
+  {@const rules = filterRules(proxy.filter)}
+  {@const chosenLists = proxy.block_lists ?? []}
   <header class="header-bar">
     <input
       class="title-input"
@@ -360,11 +396,21 @@
         <FilterEditor
           title="Global filter"
           scope="global"
-          allow={lists.allow}
-          block={lists.block}
+          allow={rules.allow}
+          block={rules.block}
           {errors}
           errorPrefix="filter."
-          onChange={setFilter}
+          onChange={setRules}
+          lists={{
+            mode: filterMode(proxy.filter, chosenLists),
+            chosen: chosenLists,
+            onMode: setFilterMode,
+            onChange: setBlockLists,
+            blockedFor,
+            visible: activeTab === FILTER_TAB,
+            running: isRunning,
+            onAllow: allowSite,
+          }}
         />
       </div>
       <div class="tab-panel" role="tabpanel" id={panelId(MITM_TAB)} aria-labelledby={tabId(MITM_TAB)} hidden={activeTab !== MITM_TAB}>
@@ -387,6 +433,10 @@
 {/if}
 
 <style>
+  /* Seven tabs do not fit a narrow window in one row. */
+  .tab-list {
+    flex-wrap: wrap;
+  }
   .counter-list {
     display: flex;
     flex-wrap: wrap;

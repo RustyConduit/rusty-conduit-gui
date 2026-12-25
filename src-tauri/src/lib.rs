@@ -163,8 +163,21 @@ pub fn run() {
                 window::open_or_focus_manage_window(&handle)?;
             }
 
-            // Tunnels and Proxies start whether or not a tray or window is available.
+            tauri::async_runtime::spawn(window::forward_block_list_changes(
+                handle.clone(),
+                controller.subscribe_block_lists(),
+                {
+                    let controller = controller.clone();
+                    move || controller.list_block_lists()
+                },
+            ));
+            let block_lists_loaded = controller.stored_block_lists_loaded();
+            tauri::async_runtime::spawn(controller.block_list_updates());
+
+            // Tunnels and Proxies start whether or not a tray or window is available. Stored
+            // blocklists come first, so a Proxy blocks from its first request.
             tauri::async_runtime::spawn(async move {
+                block_lists_loaded.await;
                 controller.start_autostart_v2().await;
             });
             Ok(())

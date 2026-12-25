@@ -11,7 +11,9 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
+use rusty_conduit_engine::blocklist::{BlocklistPolicy, Blocklists};
 use rusty_conduit_engine::logging::{LogFormat, LogLevel};
 use rusty_conduit_engine::mitm::{MitmOptions, UpstreamTlsVerification};
 use rusty_conduit_engine::net::KeepaliveSettings;
@@ -270,6 +272,9 @@ pub fn proxy_vault_secret_refs(proxy: &Proxy) -> Vec<(String, SecretRef)> {
 }
 
 /// Convert a Proxy's [`GlobalFilterConfig`] into an engine [`HostFilter`].
+///
+/// `BlockExcept` without block rules blocks nothing by itself, so it maps to no filter: its
+/// `allow` rules are only exceptions and never become an allowlist.
 pub fn global_filter(filter: &GlobalFilterConfig) -> Result<Option<HostFilter>, MappingError> {
     Ok(match filter {
         GlobalFilterConfig::Off => None,
@@ -279,11 +284,33 @@ pub fn global_filter(filter: &GlobalFilterConfig) -> Result<Option<HostFilter>, 
         GlobalFilterConfig::Block(rules) => {
             HostFilter::from_lists(Vec::new(), parse_rules("filter", rules)?)
         }
-        GlobalFilterConfig::BlockExcept { block, allow } => HostFilter::from_lists(
+        GlobalFilterConfig::BlockExcept { block, allow } => HostFilter::from_lists_with_blocklists(
             parse_rules("filter_allow", allow)?,
             parse_rules("filter_block", block)?,
         ),
     })
+}
+
+/// A Proxy's view of the shared blocklists, or `None` when it uses none.
+///
+/// The `allow` rules of a [`GlobalFilterConfig::BlockExcept`] filter are exceptions to the lists
+/// too. Ids that `lists` does not hold are left out.
+pub fn proxy_blocklist_policy(
+    proxy: &Proxy,
+    lists: &Arc<Blocklists>,
+) -> Result<Option<BlocklistPolicy>, MappingError> {
+    if proxy.block_lists.is_empty() {
+        return Ok(None);
+    }
+    let known: Vec<&String> =
+        proxy.block_lists.iter().filter(|id| lists.names().contains(id)).collect();
+    let policy = BlocklistPolicy::new(Arc::clone(lists), &known)
+        .expect("only names the lists hold are selected");
+    let exceptions = match &proxy.filter {
+        GlobalFilterConfig::BlockExcept { allow, .. } => parse_rules("filter_allow", allow)?,
+        _ => Vec::new(),
+    };
+    Ok(Some(policy.with_exceptions(exceptions)))
 }
 
 fn non_empty(s: &str) -> Option<String> {
@@ -650,6 +677,83 @@ mod tests {
         assert!(input.mitm_enabled);
         assert_eq!(input.keepalive.unwrap().retries, 5);
         assert_eq!(input.filter, None);
+    }
+
+    /// The catalogue's lists, with one blocked name in each of two lists.
+    fn shared_lists() -> Arc<Blocklists> {
+        let lists = Blocklists::new(crate::block_list_ids()).unwrap();
+        let index = |id: &str| lists.names().iter().position(|name| name == id).unwrap();
+        lists.update(vec![
+            (index("hagezi-pro"), Some(lists.parse("ads.example\n"))),
+            (index("hagezi-social"), Some(lists.parse("social.example\n"))),
+        ]);
+        Arc::new(lists)
+    }
+
+    fn proxy_with_lists(ids: &[&str], filter: GlobalFilterConfig) -> Proxy {
+        let block_lists = ids.iter().map(|id| id.to_string()).collect();
+        Proxy { block_lists, filter, ..Proxy::default() }
+    }
+
+    #[test]
+    fn exceptions_only_never_deny_an_unrelated_host() {
+        let filter = GlobalFilterConfig::BlockExcept {
+            block: Vec::new(),
+            allow: vec!["ok.example".into()],
+        };
+        assert_eq!(global_filter(&filter).unwrap(), None);
+        let proxy = proxy_with_lists(&["hagezi-pro"], filter);
+        let input = proxy_to_routing_input(&proxy, &BTreeMap::new(), &[]).unwrap();
+        assert_eq!(input.filter, None);
+        let policy = proxy_blocklist_policy(&proxy, &shared_lists()).unwrap().unwrap();
+        assert!(policy.check_host("unrelated.example").is_ok());
+        assert!(policy.check_host("ads.example").is_err());
+    }
+
+    #[test]
+    fn block_except_keeps_its_own_block_rules() {
+        let filter = GlobalFilterConfig::BlockExcept {
+            block: vec!["*.example".into()],
+            allow: vec!["ok.example".into()],
+        };
+        assert!(matches!(
+            global_filter(&filter).unwrap(),
+            Some(HostFilter::BlockExcept { block, allow }) if block.len() == 1 && allow.len() == 1
+        ));
+    }
+
+    #[test]
+    fn an_exception_wins_over_a_blocklist() {
+        let lists = shared_lists();
+        let ids = ["hagezi-pro", "hagezi-social"];
+        let filter = GlobalFilterConfig::BlockExcept {
+            block: Vec::new(),
+            allow: vec!["ads.example".into()],
+        };
+        let policy = proxy_blocklist_policy(&proxy_with_lists(&ids, filter), &lists);
+        let policy = policy.unwrap().unwrap();
+        assert!(policy.check_host("ads.example").is_ok());
+        assert_eq!(policy.blocked_by("social.example"), ["hagezi-social"]);
+
+        let bad = GlobalFilterConfig::BlockExcept { block: Vec::new(), allow: vec!["".into()] };
+        assert!(matches!(
+            proxy_blocklist_policy(&proxy_with_lists(&ids, bad), &lists),
+            Err(MappingError::InvalidFilterRule { scope: "filter_allow", .. })
+        ));
+    }
+
+    #[test]
+    fn proxies_sharing_the_lists_use_only_their_own() {
+        let lists = shared_lists();
+        let policy = |ids: &[&str]| {
+            proxy_blocklist_policy(&proxy_with_lists(ids, GlobalFilterConfig::Off), &lists).unwrap()
+        };
+        assert!(policy(&[]).is_none());
+        // An id the lists do not hold is left out.
+        let (a, b) = (policy(&["hagezi-pro", "gone"]).unwrap(), policy(&["hagezi-social"]).unwrap());
+        assert!(Arc::ptr_eq(a.lists(), b.lists()));
+        assert!(a.check_host("ads.example").is_err() && a.check_host("social.example").is_ok());
+        assert!(b.check_host("ads.example").is_ok() && b.check_host("social.example").is_err());
     }
 
     #[test]

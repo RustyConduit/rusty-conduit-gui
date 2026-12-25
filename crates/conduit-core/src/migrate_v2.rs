@@ -109,6 +109,7 @@ fn migrate_session(session: &SessionProfile) -> (Tunnel, Option<Proxy>) {
             ..RoutingTablesConfig::default()
         },
         filter,
+        block_lists: Vec::new(),
         socks_block_web: session.socks_block_web,
         mitm: session.mitm.clone(),
         logging: session.logging.clone(),

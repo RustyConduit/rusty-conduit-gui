@@ -222,6 +222,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Feature Map
 
 - **Proxies** — local HTTP/HTTPS and SOCKS listeners with Direct, Forward, AirSwitch-style Auto Switch routing, and External TOML modes, plus hot reload. Start: `crates/conduit-core/src/v2_model.rs`. Files: `crates/conduit-runtime/src/proxy_manager.rs`, `src-tauri/src/controller/proxies.rs`, `src-tauri/ui/src/lib/components/ProxyEditor.svelte`. Detail in ./crates/conduit-core, ./crates/conduit-runtime, ./src-tauri, and ./src-tauri/ui.
+- **Blocklists** — public lists (HaGeZi, Steven Black, AdGuard DNS) a Proxy subscribes to: catalogue, download and daily refresh from GitHub, one shared table that running Proxies enforce, and the Filter tab's picker, recently blocked hosts, and Allow. Start: `crates/conduit-core/src/block_lists.rs`. Files: `crates/conduit-blocklists/src/store.rs`, `crates/conduit-runtime/src/blocked_hosts.rs`, `src-tauri/src/controller/block_lists.rs`, `src-tauri/ui/src/lib/blockLists.ts`, `src-tauri/ui/src/lib/components/BlockListPicker.svelte`. Detail in ./crates/conduit-core, ./crates/conduit-blocklists, ./crates/conduit-runtime, ./src-tauri, and ./src-tauri/ui.
 - **SSH Tunnels** — saved multi-hop SSH connections with optional Forward listeners, tunnel-level filters, conditional MITM, and `-L` proxy-tagged forwards that Proxies route through, on the `russh` engine or the opt-in OpenSSH engine. Start: `crates/conduit-runtime/src/tunnel_manager.rs`. Files: `crates/conduit-ssh/src/chain.rs`, `crates/conduit-openssh/src/supervisor.rs`, `src-tauri/src/controller/tunnels.rs`, `src-tauri/ui/src/lib/components/TunnelEditor.svelte`. Detail in ./crates/conduit-runtime, ./crates/conduit-ssh, ./crates/conduit-openssh, ./src-tauri, and ./src-tauri/ui.
 - **Encrypted vault and keys** — secrets, SSH keys, and MITM CAs in `vault.bin`, used only by vault UUID. Start: `crates/conduit-vault/src/store.rs`. Files: `src-tauri/src/controller/keys.rs`, `src-tauri/ui/src/lib/components/KeyVaultView.svelte`. Detail in ./crates/conduit-vault, ./src-tauri, and ./src-tauri/ui.
 - **Import, export, and External TOML** — CLI `config.toml` import/export, AirSwitch `.bak` import, app backups, and linked-file watching. Start: `src-tauri/src/controller/import_export.rs`. Files: `crates/conduit-core/src/toml_io.rs`, `crates/conduit-core/src/airswitch_import.rs`, `crates/conduit-runtime/src/toml_watcher.rs`, `src-tauri/src/controller/export.rs`. Detail in ./crates/conduit-core, ./crates/conduit-runtime, and ./src-tauri.
@@ -233,6 +234,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Child DOX Index
 
 - crates/conduit-core/ — data model for Proxies, Tunnels, and v1 sessions: validation, engine mapping, import/export, and atomic persistence.
+- crates/conduit-blocklists/ — downloads the subscribed blocklists from GitHub, keeps them on disk, and fills the table all Proxies share.
 - crates/conduit-vault/ — envelope-encrypted secret vault (`vault.bin`) and SSH key management.
 - crates/conduit-ssh/ — default pure-Rust `russh` engine: multi-hop chain, host-key pinning, scoped agent, reverse forwarding.
 - crates/conduit-openssh/ — isolated opt-in OpenSSH engine and the `conduit-worker` binary.
@@ -243,7 +245,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Project Contract
 
 - Cargo workspace at the repository root (`Cargo.toml`); members are `crates/*` and `src-tauri`. Shared dependency versions live in `[workspace.dependencies]`; pin them there, not in member crates.
-- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (tag `v0.8.2`, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
+- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (tag `v0.9.0`, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
 - Business logic lives in `crates/*`, which stay UI-agnostic. `src-tauri` only adapts them, and `src-tauri/ui` only talks to the backend over Tauri IPC.
 - The app never reads or writes `~/.ssh/config`, `~/.ssh/id_*`, `~/.ssh/known_hosts`, or the ambient `SSH_AUTH_SOCK`. Secrets live only in the vault, are referenced by UUID, and never appear in logs, exports, or UI state in clear.
 - Crypto stays pure Rust: no C crypto library may enter the dependency graph.

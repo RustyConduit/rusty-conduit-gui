@@ -3,12 +3,16 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use conduit_runtime::{ProxyEvent, TunnelEvent, TunnelEventReceiver};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::watch;
 use uuid::Uuid;
+
+use crate::controller::block_lists::BlockListView;
 
 /// The window label. `capabilities/default.json` grants permissions to this label.
 pub const MAIN_WINDOW: &str = "main";
@@ -18,6 +22,10 @@ pub const EVENT_PROXY_STATE: &str = "proxy-state-changed";
 pub const EVENT_PROXY_RELOADED: &str = "proxy-reloaded";
 pub const EVENT_PROXY_OVERRIDE: &str = "proxy-override-changed";
 pub const EVENT_TUNNEL_STATE: &str = "tunnel-state-changed";
+pub const EVENT_BLOCK_LISTS: &str = "block-lists-changed";
+
+/// The shortest time between two [`EVENT_BLOCK_LISTS`] events.
+const BLOCK_LISTS_EVENT_GAP: Duration = Duration::from_millis(500);
 
 /// The WebView event a Proxy event is sent as. The payload is the event itself.
 pub fn proxy_event_name(event: &ProxyEvent) -> &'static str {
@@ -66,6 +74,21 @@ pub async fn forward_tunnel_events<R: Runtime>(app: AppHandle<R>, mut events: Tu
         if let Err(error) = sent {
             eprintln!("could not forward a tunnel event: {error}");
         }
+    }
+}
+
+/// Sends the state of every blocklist to the Manage Window when one changes, at most twice per
+/// second. Changes in between are covered by the next event.
+pub async fn forward_block_list_changes<R: Runtime>(
+    app: AppHandle<R>,
+    mut changes: watch::Receiver<u64>,
+    current: impl Fn() -> Vec<BlockListView>,
+) {
+    while changes.changed().await.is_ok() {
+        if let Err(error) = app.emit_to(MAIN_WINDOW, EVENT_BLOCK_LISTS, current()) {
+            eprintln!("could not forward a blocklist change: {error}");
+        }
+        tokio::time::sleep(BLOCK_LISTS_EVENT_GAP).await;
     }
 }
 
@@ -408,6 +431,47 @@ mod tests {
         assert_eq!(serde_json::to_value(&changed).unwrap()["tunnel_id"], json!(tunnel_id));
         let pinned = TunnelEvent::KnownHostsChanged { tunnel_id, hop_id: "h".into(), host: "x".into(), port: 22 };
         assert_eq!(tunnel_event_name(&pinned), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn window_block_list_events_carry_the_lists_and_are_limited() {
+        use crate::controller::test_support::{controller, TempDir};
+        use tauri::Listener;
+
+        let app = mock_builder()
+            .manage(ShellState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        open_or_focus_manage_window(app.handle()).unwrap();
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        app.get_webview_window(MAIN_WINDOW).unwrap().listen("block-lists-changed", move |event| {
+            let _ = sent.send(event.payload().to_string());
+        });
+
+        let dir = TempDir::new();
+        let c = controller(&dir);
+        let (changes, receiver) = watch::channel(0);
+        let forward =
+            forward_block_list_changes(app.handle().clone(), receiver, move || c.list_block_lists());
+        tokio::spawn(forward);
+
+        // Ten changes within one second are sent as two events, and the last one as a third.
+        for _ in 0..10 {
+            changes.send_modify(|count| *count += 1);
+            tokio::time::sleep(Duration::from_millis(99)).await;
+        }
+        let mut payloads = Vec::new();
+        while let Ok(payload) = received.try_recv() {
+            payloads.push(payload);
+        }
+        assert_eq!(payloads.len(), 2);
+        let lists: serde_json::Value = serde_json::from_str(&payloads[0]).unwrap();
+        assert_eq!(lists.as_array().unwrap().len(), conduit_core::BLOCK_LISTS.len());
+        assert_eq!((&lists[0]["id"], &lists[0]["in_use"]), (&json!("hagezi-light"), &json!(false)));
+        tokio::time::sleep(BLOCK_LISTS_EVENT_GAP).await;
+        assert!(received.try_recv().is_ok());
+        tokio::time::sleep(BLOCK_LISTS_EVENT_GAP * 4).await;
+        assert!(received.try_recv().is_err(), "nothing is sent without a change");
     }
 
     #[test]

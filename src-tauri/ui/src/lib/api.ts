@@ -15,6 +15,7 @@ import type {
   TomlImportPreview,
   AppErrorCode,
   AutostartStatus,
+  BlockListView,
   ClipboardFallbackPayload,
   CloseChoice,
   DeleteResult,
@@ -196,13 +197,30 @@ export const api = {
   // Editor helpers.
   checkPortConflicts: (tunnelId: TunnelId | null, bind: string, httpPort: number, socksPort: number) =>
     call("check_port_conflicts", { tunnelId, bind, httpPort, socksPort }),
-  testFilterRules: (mode: FilterMode, rules: string[], target: string, allowRules?: string[]) =>
+  /** `blockLists` are a Proxy's chosen lists; a Tunnel has none. */
+  testFilterRules: (
+    mode: FilterMode,
+    rules: string[],
+    target: string,
+    allowRules?: string[],
+    blockLists?: readonly string[],
+  ) =>
     call("test_filter_rules", {
       mode,
       rules,
       ...(allowRules !== undefined ? { allowRules } : {}),
+      ...(blockLists !== undefined ? { blockLists } : {}),
       target,
     }),
+
+  // Blocklists.
+  listBlockLists: () => call("list_block_lists"),
+  /** Update now: resolves when every list in use was checked. */
+  refreshBlockLists: () => call("refresh_block_lists"),
+  /** Hosts a Proxy's lists blocked since the app started, newest first. */
+  getBlockedHosts: (proxyId: ProxyId) => call("get_blocked_hosts", { proxyId }),
+  clearBlockedHosts: (proxyId: ProxyId) => call("clear_blocked_hosts", { proxyId }),
+
   checkOpensshBinary: (sshBin?: string) =>
     call("check_openssh_binary", { sshBin: sshBin ?? null }),
 
@@ -340,7 +358,7 @@ export async function subscribeShellEvents(handlers: ShellEventHandlers): Promis
   return unlistenAll;
 }
 
-/** Attaches the v2 Proxy and Tunnel event listeners, with the same contract as above. */
+/** Attaches the v2 Proxy, Tunnel, and blocklist event listeners, with the same contract as above. */
 export async function subscribeV2Events(handlers: V2EventHandlers): Promise<UnlistenFn> {
   if (!hasBackend()) return () => {};
 
@@ -350,6 +368,7 @@ export async function subscribeV2Events(handlers: V2EventHandlers): Promise<Unli
     listen<ProxyEvent>("proxy-reloaded", onProxy),
     listen<ProxyEvent>("proxy-override-changed", onProxy),
     listen<TunnelEvent>("tunnel-state-changed", (e) => handlers.onTunnelEvent(e.payload)),
+    listen<BlockListView[]>("block-lists-changed", (e) => handlers.onBlockLists(e.payload)),
   ]);
 
   const attached: UnlistenFn[] = [];

@@ -12,11 +12,12 @@ use conduit_core::{
     RouteInbound, SecretRef, Tunnel, TunnelId, UpstreamProfile, VaultCaMeta, VaultKeyMeta,
 };
 use conduit_openssh::OpenSshBinaryInfo;
-use conduit_runtime::{LogLine, ProxySnapshot, RouteTestResult, UpstreamProbeResult};
+use conduit_runtime::{BlockedHost, LogLine, ProxySnapshot, RouteTestResult, UpstreamProbeResult};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
+use crate::controller::block_lists::BlockListView;
 use crate::controller::export::{ExportSummary, ImportSummary};
 use crate::controller::import_export::{
     AirSwitchCommitResult, AirSwitchPreview, TomlExportResult, TomlImportCommitResult,
@@ -275,18 +276,47 @@ pub async fn check_port_conflicts(
 
 #[tauri::command]
 pub async fn test_filter_rules(
+    c: Ctl<'_>,
     mode: FilterMode,
     rules: Vec<String>,
     allow_rules: Option<Vec<String>>,
+    block_lists: Option<Vec<String>>,
     target: String,
 ) -> CmdResult<FilterTestResult> {
-    Ok(parity::test_filter_rules(mode, &rules, allow_rules.as_deref(), &target))
+    blocking(&c, move |c| {
+        let block_lists = block_lists.unwrap_or_default();
+        c.test_filter(mode, &rules, allow_rules.as_deref(), &block_lists, &target)
+    })
+    .await
 }
 
 /// Runs `<ssh_bin> -V`, which can take seconds, on the blocking pool.
 #[tauri::command]
 pub async fn check_openssh_binary(ssh_bin: Option<String>) -> CmdResult<OpenSshBinaryInfo> {
     run_blocking(move || Ok(parity::check_openssh_binary(ssh_bin))).await
+}
+
+// Blocklists.
+
+#[tauri::command]
+pub async fn list_block_lists(c: Ctl<'_>) -> CmdResult<Vec<BlockListView>> {
+    blocking(&c, |c| Ok(c.list_block_lists())).await
+}
+
+/// Update now: returns when every list in use was checked.
+#[tauri::command]
+pub async fn refresh_block_lists(c: Ctl<'_>) -> CmdResult<Vec<BlockListView>> {
+    c.refresh_block_lists().await
+}
+
+#[tauri::command]
+pub async fn get_blocked_hosts(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<Vec<BlockedHost>> {
+    blocking(&c, move |c| c.get_blocked_hosts(proxy_id)).await
+}
+
+#[tauri::command]
+pub async fn clear_blocked_hosts(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<()> {
+    blocking(&c, move |c| c.clear_blocked_hosts(proxy_id)).await
 }
 
 // Proxies.
@@ -754,6 +784,10 @@ macro_rules! ipc_handler {
             $crate::commands::import_known_host,
             $crate::commands::check_port_conflicts,
             $crate::commands::test_filter_rules,
+            $crate::commands::list_block_lists,
+            $crate::commands::refresh_block_lists,
+            $crate::commands::get_blocked_hosts,
+            $crate::commands::clear_blocked_hosts,
             $crate::commands::check_openssh_binary,
             $crate::commands::export_config,
             $crate::commands::import_config,
@@ -789,7 +823,7 @@ mod tests {
     use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 
     use super::*;
-    use crate::controller::test_support::{test_options, TempDir};
+    use crate::controller::test_support::{test_options, TempDir, LISTED_HOST};
 
     const MASTER: &str = "Canary-Master-Password-91c2";
     const NEW_MASTER: &str = "Canary-New-Master-Password-5b3e";
@@ -811,6 +845,7 @@ mod tests {
         "restore_forward_presets", "trust_tested_host_key",
         "list_host_key_pins",
         "reset_host_key", "import_known_host", "check_port_conflicts", "test_filter_rules",
+        "list_block_lists", "refresh_block_lists", "get_blocked_hosts", "clear_blocked_hosts",
         "check_openssh_binary", "export_config", "import_config",
         "get_autostart", "set_autostart", "shell_ready", "resolve_close",
     ];
@@ -1185,6 +1220,53 @@ mod tests {
         );
         assert_eq!(bad_rule["rule_errors"][0]["index"], 0);
         ipc.err("test_filter_rules", json!({ "mode": "other", "rules": [], "target": "x" }));
+
+        // Blocklists: a saved Proxy's list is downloaded (from a fake), blocks a real request, and
+        // answers the filter tester.
+        let lists = ipc.ok("list_block_lists", json!({}));
+        assert_eq!(lists.as_array().unwrap().len(), conduit_core::BLOCK_LISTS.len());
+        assert_eq!(
+            lists[0],
+            json!({
+                "id": "hagezi-light",
+                "title": "Light",
+                "description": "Relaxed blocking of ads and trackers",
+                "group": "hagezi_multi",
+                "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
+                "homepage": "https://github.com/hagezi/dns-blocklists",
+                "in_use": false, "downloading": false, "names": 0,
+                "updated_at": null, "checked_at": null, "error": null,
+            })
+        );
+        let mut proxy = Proxy { name: "lists".into(), block_lists: vec!["hagezi-light".into()], ..Proxy::default() };
+        proxy.listeners.socks_port = 0;
+        proxy.listeners.http_port =
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = proxy.listeners.http_port;
+        let saved = ipc.ok("upsert_proxy", json!({ "profile": proxy }));
+        assert_eq!(saved["profile"]["block_lists"], json!(["hagezi-light"]));
+        let proxy_id = saved["profile"]["id"].clone();
+        let refreshed = ipc.ok("refresh_block_lists", json!({}));
+        assert_eq!((refreshed[0]["in_use"].clone(), refreshed[0]["names"].clone()), (json!(true), json!(1)));
+        assert!(refreshed[0]["updated_at"].is_u64());
+        let filter = ipc.ok(
+            "test_filter_rules",
+            json!({ "mode": "block", "rules": [], "blockLists": ["hagezi-light"], "target": LISTED_HOST }),
+        );
+        assert_eq!(filter["reason"], "destination ads.example is blocked by HaGeZi Light");
+        ipc.ok("start_proxy", json!({ "id": proxy_id }));
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!("GET http://{LISTED_HOST}/ HTTP/1.1\r\nHost: {LISTED_HOST}\r\nConnection: close\r\n\r\n");
+        std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+        let mut status = [0; 12];
+        std::io::Read::read_exact(&mut stream, &mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 403");
+        let blocked = ipc.ok("get_blocked_hosts", json!({ "proxyId": proxy_id }));
+        assert_eq!((&blocked[0]["host"], &blocked[0]["lists"]), (&json!(LISTED_HOST), &json!(["hagezi-light"])));
+        ipc.ok("clear_blocked_hosts", json!({ "proxyId": proxy_id }));
+        assert_eq!(ipc.ok("get_blocked_hosts", json!({ "proxyId": proxy_id })), json!([]));
+        ipc.ok("delete_proxy", json!({ "id": proxy_id }));
+        assert_eq!(ipc.err("get_blocked_hosts", json!({ "proxyId": proxy_id }))["code"], "proxy");
 
         // The default program may or may not be installed, so only its name is asserted.
         assert_eq!(ipc.ok("check_openssh_binary", json!({}))["requested"], "ssh");

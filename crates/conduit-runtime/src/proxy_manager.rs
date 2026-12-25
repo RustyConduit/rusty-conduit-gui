@@ -11,6 +11,10 @@
 //! Tray overrides ([`ProxyManager::set_override`]) swap in a temporary rule-less state and
 //! restore the saved one on *Auto Switch*. [`ProxyManager::test_route`] and
 //! [`ProxyManager::test_upstream`] back the Route Tester and Test Upstream.
+//!
+//! All Proxies share one [`Blocklists`] table ([`ProxyManager::with_blocklists`]). Every router
+//! built for a Proxy's traffic, overrides included, carries that Proxy's selection and reads the
+//! table live, so updating a list needs no reload.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -20,11 +24,13 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use conduit_core::{
-    mitm_tls_warning, proxy_mitm_options, proxy_referenced_targets, proxy_referenced_tunnels, proxy_server_options,
+    block_list_ids, mitm_tls_warning, proxy_blocklist_policy, proxy_mitm_options,
+    proxy_referenced_targets, proxy_referenced_tunnels, proxy_server_options,
     proxy_to_routing_input, proxy_vault_secret_refs, validate_proxy_with_tunnels, Proxy, ProxyId,
     RouteInbound, SourceMode, TargetRef, Tunnel, TunnelId, UpstreamKind, UpstreamPasswordSource,
 };
 use conduit_vault::{Vault, VaultError};
+use rusty_conduit_engine::blocklist::Blocklists;
 use rusty_conduit_engine::logging::{
     AccessLogConfig, AccessLogger, AccessRecord, AccessRecordSink, LogFormat, LogLevel, Logger,
     ProxyDirection,
@@ -32,8 +38,8 @@ use rusty_conduit_engine::logging::{
 use rusty_conduit_engine::mitm::MitmState;
 use rusty_conduit_engine::router::{ParsedTarget, RouteRequest, Router};
 use rusty_conduit_engine::routing::{
-    OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingState, SharedRouting,
-    TrafficSnapshot, PROFILE_BLOCK, PROFILE_DIRECT,
+    OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingInput, RoutingState,
+    SharedRouting, TrafficSnapshot, PROFILE_BLOCK, PROFILE_DIRECT,
 };
 use rusty_conduit_engine::server::{EngineHandlers, ProtocolHandlers, Server, ShutdownReport};
 use rusty_conduit_engine::upstream::{dialer_for_profile, DialerOptions};
@@ -44,6 +50,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use crate::blocked_hosts::{BlockedHost, BlockedHosts};
 use crate::forward_dialer::format_forward_upstream;
 use crate::logs::{redact, LogRingBuffer};
 use crate::config::ManagerConfig;
@@ -333,15 +340,19 @@ fn invalid(error: impl ToString) -> ProxyError {
 /// A rule-less copy of `saved` sending everything to `profile`, sharing its dialers, counters,
 /// and generation. Registers an external dialer for `@tunnel:` / `@forward:` targets whenever
 /// not already in `saved.registry`. Needs no secrets: the router only reads profile shapes.
+/// The Proxy's filter and blocklists stay on.
 fn override_state(
     proxy: &Proxy,
-    tunnels: &TunnelManager,
+    inner: &Inner,
+    blocked: &BlockedHosts,
     saved: &RoutingState,
     profile: &str,
     listeners: &[SocketAddr],
 ) -> Result<RoutingState, ProxyError> {
     let mut input =
         proxy_to_routing_input(proxy, &placeholder_passwords(proxy), listeners).map_err(invalid)?;
+    inner.set_blocklists(&mut input, proxy, Some(blocked))?;
+    let tunnels = &inner.tunnels;
     let extra_dialer = match TargetRef::parse(profile) {
         TargetRef::Tunnel(tid) => {
             input
@@ -443,6 +454,7 @@ struct ProxySlot {
     state: Mutex<ProxyState>,
     logs: LogRingBuffer,
     records: AccessRecordBuffer,
+    blocked: BlockedHosts,
     live: Mutex<Option<Live>>,
     /// Serializes start, stop, reload, and override, so a Proxy never has two servers.
     lifecycle: tokio::sync::Mutex<Option<ServerHandles>>,
@@ -487,6 +499,28 @@ struct Inner {
     config: ManagerConfig,
     events: broadcast::Sender<ProxyEvent>,
     proxies: Mutex<HashMap<ProxyId, Arc<ProxySlot>>>,
+    /// The table every Proxy selects its lists from.
+    blocklists: Arc<Blocklists>,
+}
+
+impl Inner {
+    /// Put `proxy`'s blocklists on `input`. With `blocked` (real traffic, never the testers),
+    /// every refused host is remembered there.
+    fn set_blocklists(
+        &self,
+        input: &mut RoutingInput,
+        proxy: &Proxy,
+        blocked: Option<&BlockedHosts>,
+    ) -> Result<(), ProxyError> {
+        let policy = proxy_blocklist_policy(proxy, &self.blocklists).map_err(invalid)?;
+        input.blocklists = match (policy, blocked.cloned()) {
+            (Some(policy), Some(blocked)) => Some(
+                policy.with_observer(Arc::new(move |host, lists| blocked.record(host, lists))),
+            ),
+            (policy, _) => policy,
+        };
+        Ok(())
+    }
 }
 
 /// Supervises every Proxy. Cloning yields another handle to the same manager.
@@ -502,6 +536,8 @@ impl ProxyManager {
         config: ManagerConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(config.event_capacity.max(1));
+        let blocklists =
+            Blocklists::new(block_list_ids()).expect("the catalogue ids are valid names");
         Self {
             inner: Arc::new(Inner {
                 tunnels,
@@ -509,8 +545,20 @@ impl ProxyManager {
                 config,
                 events,
                 proxies: Mutex::new(HashMap::new()),
+                blocklists: Arc::new(blocklists),
             }),
         }
+    }
+
+    /// Use `lists` as the table every Proxy selects its blocklists from, instead of an empty one.
+    ///
+    /// # Panics
+    /// If the manager was already cloned: call it once, right after [`Self::new`].
+    pub fn with_blocklists(mut self, lists: Arc<Blocklists>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("blocklists are set before the manager is shared")
+            .blocklists = lists;
+        self
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<ProxyEvent> {
@@ -680,10 +728,13 @@ impl ProxyManager {
     fn compile_routing(
         &self,
         proxy: &Proxy,
+        blocked: &BlockedHosts,
         passwords: &BTreeMap<String, Zeroizing<String>>,
         extra_listeners: &[SocketAddr],
     ) -> Result<RoutingState, ProxyError> {
-        let input = proxy_to_routing_input(proxy, passwords, extra_listeners).map_err(invalid)?;
+        let mut input =
+            proxy_to_routing_input(proxy, passwords, extra_listeners).map_err(invalid)?;
+        self.inner.set_blocklists(&mut input, proxy, Some(blocked))?;
         let opts = self.external_dialers(proxy)?;
         RoutingState::from_input(&input, opts).map_err(|e| ProxyError::Routing(e.to_string()))
     }
@@ -711,6 +762,7 @@ impl ProxyManager {
                         state: Mutex::new(ProxyState::Stopped),
                         logs: LogRingBuffer::new(self.inner.config.log_capacity),
                         records: AccessRecordBuffer::new(self.inner.config.log_capacity),
+                        blocked: BlockedHosts::new(),
                         live: Mutex::new(None),
                         lifecycle: tokio::sync::Mutex::new(None),
                         watcher: Mutex::new(None),
@@ -893,7 +945,7 @@ impl ProxyManager {
         let format = LogFormat::from_str(&proxy.logging.format).map_err(ProxyError::Invalid)?;
 
         let secrets = self.read_secrets(proxy, true)?;
-        let state = self.compile_routing(proxy, &secrets.passwords, &extra)?;
+        let state = self.compile_routing(proxy, &slot.blocked, &secrets.passwords, &extra)?;
         let mitm_options = proxy_mitm_options(proxy).map_err(invalid)?;
         let tls_warning = mitm_options.as_ref().and_then(|o| mitm_tls_warning(&o.upstream_tls));
         let mitm = match (mitm_options, secrets.ca_pem.as_deref()) {
@@ -1093,7 +1145,9 @@ impl ProxyManager {
             validate_proxy_with_tunnels(&proxy, &self.inner.tunnels.tunnels(), &extra)
                 .map_err(invalid)
                 .and_then(|()| self.read_secrets(&proxy, false))
-                .and_then(|secrets| self.compile_routing(&proxy, &secrets.passwords, &extra));
+                .and_then(|secrets| {
+                    self.compile_routing(&proxy, &slot.blocked, &secrets.passwords, &extra)
+                });
         let next = match compiled {
             Ok(state) => Arc::new(
                 state
@@ -1124,7 +1178,7 @@ impl ProxyManager {
 
         let (active, override_profile, cleared) = match prev_override {
             Some(profile) if profile_exists(&proxy, &self.inner.tunnels, &profile) => {
-                match override_state(&proxy, &self.inner.tunnels, &next, &profile, &extra) {
+                match override_state(&proxy, &self.inner, &slot.blocked, &next, &profile, &extra) {
                     Ok(state) => (Arc::new(state), Some(profile), false),
                     Err(_) => (Arc::clone(&next), None, true),
                 }
@@ -1207,7 +1261,8 @@ impl ProxyManager {
                 extra.extend(bound);
                 Arc::new(override_state(
                     &compiled,
-                    &self.inner.tunnels,
+                    &self.inner,
+                    &slot.blocked,
                     &saved,
                     profile,
                     &extra,
@@ -1231,7 +1286,8 @@ impl ProxyManager {
     }
 
     /// Route Tester: where `raw_target` (`host[:port]` or an `http(s)://` URL) goes under
-    /// `proxy`'s draft config. Needs no vault: vaulted passwords are placeholders.
+    /// `proxy`'s draft config. Needs no vault: vaulted passwords are placeholders. Without a
+    /// manager there is no blocklist table, so blocklists are not checked.
     pub fn test_route(
         proxy: &Proxy,
         raw_target: &str,
@@ -1241,27 +1297,43 @@ impl ProxyManager {
     }
 
     /// Route Tester with live [`Tunnel`] metadata from this manager so `@tunnel:` and
-    /// `@forward:` targets render with friendly names.
+    /// `@forward:` targets render with friendly names, and with the Proxy's blocklists.
     pub fn test_route_live(
         &self,
         proxy: &Proxy,
         raw_target: &str,
         inbound: RouteInbound,
     ) -> Result<RouteTestResult, ProxyError> {
-        Self::test_route_with_tunnels(proxy, &self.inner.tunnels.tunnels(), raw_target, inbound)
+        let tunnels = self.inner.tunnels.tunnels();
+        Self::test_route_in(Some(&self.inner), proxy, &tunnels, raw_target, inbound)
     }
 
     /// Route Tester with explicit [`Tunnel`] definitions for formatting friendly upstream
-    /// labels on `@tunnel:` and `@forward:` targets.
+    /// labels on `@tunnel:` and `@forward:` targets. Blocklists are not checked.
     pub fn test_route_with_tunnels(
         proxy: &Proxy,
         tunnels: &[Tunnel],
         raw_target: &str,
         inbound: RouteInbound,
     ) -> Result<RouteTestResult, ProxyError> {
+        Self::test_route_in(None, proxy, tunnels, raw_target, inbound)
+    }
+
+    /// The Route Tester. `inner` holds the blocklists to check, if any; a tested host is never
+    /// recorded as blocked.
+    fn test_route_in(
+        inner: Option<&Inner>,
+        proxy: &Proxy,
+        tunnels: &[Tunnel],
+        raw_target: &str,
+        inbound: RouteInbound,
+    ) -> Result<RouteTestResult, ProxyError> {
         let target = ParsedTarget::parse(raw_target).map_err(ProxyError::InvalidTarget)?;
-        let input =
+        let mut input =
             proxy_to_routing_input(proxy, &placeholder_passwords(proxy), &[]).map_err(invalid)?;
+        if let Some(inner) = inner {
+            inner.set_blocklists(&mut input, proxy, None)?;
+        }
         let router = Router::from_input(&input).map_err(|e| ProxyError::Routing(e.to_string()))?;
         let request = RouteRequest {
             inbound,
@@ -1453,6 +1525,16 @@ impl ProxyManager {
     /// The structured access records for a Proxy's log drawer.
     pub fn access_records(&self, id: ProxyId) -> Result<AccessRecordBuffer, ProxyError> {
         Ok(self.slot(id)?.records.clone())
+    }
+
+    /// The hosts this Proxy's blocklists refused recently, newest first. In memory only.
+    pub fn blocked_hosts(&self, id: ProxyId) -> Result<Vec<BlockedHost>, ProxyError> {
+        Ok(self.slot(id)?.blocked.list())
+    }
+
+    pub fn clear_blocked_hosts(&self, id: ProxyId) -> Result<(), ProxyError> {
+        self.slot(id)?.blocked.clear();
+        Ok(())
     }
 
     /// The routing state currently serving a running Proxy (override included).

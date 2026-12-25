@@ -5,12 +5,15 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener};
 use std::str::FromStr;
 
-use conduit_core::{ForwardDirection, ProxyId, TunnelId};
+use conduit_core::{
+    block_list, proxy_blocklist_policy, BlockListGroup, ForwardDirection, GlobalFilterConfig, Proxy,
+    ProxyId, TunnelId,
+};
 use conduit_openssh::OpenSshBinaryInfo;
 use rusty_conduit_engine::filter::{FilterRule, HostFilter};
 use serde::{Deserialize, Serialize};
 
-use super::AppController;
+use super::{AppController, AppError};
 
 /// `kind` of a conflict with another saved Proxy's listener.
 const CONFLICT_PROXY: &str = "proxy";
@@ -79,10 +82,16 @@ fn binds_overlap(a: IpAddr, b: IpAddr) -> bool {
     a == b || a.is_unspecified() || b.is_unspecified()
 }
 
+/// `true` when one of the exceptions covers `target`.
+fn is_exception(allow: &[FilterRule], target: &str) -> bool {
+    HostFilter::from_lists(allow.to_vec(), Vec::new())
+        .is_some_and(|filter| filter.check_host(target).is_ok())
+}
+
 /// Tests `target` the way the engine does: an empty rule list means no filter is active.
 ///
 /// For [`FilterMode::BlockExcept`], `rules` are the blocklist rules and `allow_rules` are the
-/// allowlist exceptions.
+/// allowlist exceptions. Exceptions alone never deny anything.
 pub fn test_filter_rules(
     mode: FilterMode,
     rules: &[String],
@@ -127,13 +136,22 @@ pub fn test_filter_rules(
     let filter = match mode {
         FilterMode::Allow => HostFilter::from_lists(parsed, Vec::new()),
         FilterMode::Block => HostFilter::from_lists(Vec::new(), parsed),
-        FilterMode::BlockExcept => HostFilter::from_lists(parsed_allow, parsed),
+        FilterMode::BlockExcept => {
+            HostFilter::from_lists_with_blocklists(parsed_allow.clone(), parsed)
+        }
     };
     let Some(filter) = filter else {
+        let reason = if parsed_allow.is_empty() || mode != FilterMode::BlockExcept {
+            "no rules are set, so every destination is allowed".into()
+        } else if is_exception(&parsed_allow, target) {
+            format!("destination {target} is allowed by an allowlist exception")
+        } else {
+            format!("destination {target} is not in the blocklist")
+        };
         return FilterTestResult {
             valid: true,
             allowed: Some(true),
-            reason: "no rules are set, so every destination is allowed".into(),
+            reason,
             rule_errors,
         };
     };
@@ -143,7 +161,7 @@ pub fn test_filter_rules(
                 HostFilter::Allow(_) => format!("destination {target} is in the allowlist"),
                 HostFilter::Block(_) => format!("destination {target} is not in the blocklist"),
                 HostFilter::BlockExcept { .. } => {
-                    if HostFilter::Allow(filter.allow_rules().to_vec()).check_host(target).is_ok() {
+                    if is_exception(filter.allow_rules(), target) {
                         format!("destination {target} is allowed by an allowlist exception")
                     } else {
                         format!("destination {target} is not in the blocklist")
@@ -157,7 +175,76 @@ pub fn test_filter_rules(
     FilterTestResult { valid: true, allowed: Some(allowed), reason, rule_errors }
 }
 
+/// How a list is named in a test result. HaGeZi's own titles, such as "Normal", say too little.
+fn block_list_name(id: &str) -> String {
+    match block_list(id) {
+        Some(list) if list.group == BlockListGroup::Other => list.title.to_string(),
+        Some(list) => format!("HaGeZi {}", list.title),
+        None => id.to_string(),
+    }
+}
+
 impl AppController {
+    /// Filter tester: [`test_filter_rules`], then the chosen blocklists, as a Proxy checks them.
+    /// A list that no saved Proxy uses is not downloaded yet; the reason then says so.
+    pub fn test_filter(
+        &self,
+        mode: FilterMode,
+        rules: &[String],
+        allow_rules: Option<&[String]>,
+        block_lists: &[String],
+        target: &str,
+    ) -> Result<FilterTestResult, AppError> {
+        let mut result = test_filter_rules(mode, rules, allow_rules, target);
+        if block_lists.is_empty() || result.allowed != Some(true) {
+            return Ok(result);
+        }
+        let target = target.trim();
+        let allow = match mode {
+            FilterMode::BlockExcept => allow_rules.unwrap_or_default().to_vec(),
+            FilterMode::Allow | FilterMode::Block => Vec::new(),
+        };
+        let parsed: Vec<FilterRule> = allow.iter().filter_map(|r| r.parse().ok()).collect();
+        if is_exception(&parsed, target) {
+            return Ok(result);
+        }
+
+        let store = self.block_list_store();
+        let status = store.status();
+        let mut missing = Vec::new();
+        for id in block_lists {
+            match status.iter().find(|list| list.id == *id) {
+                Some(list) if list.names > 0 => {}
+                Some(_) => missing.push(block_list_name(id)),
+                None => return Err(AppError::Invalid(format!("unknown blocklist {id:?}"))),
+            }
+        }
+        // The same policy that a saved Proxy gets.
+        let proxy = Proxy {
+            filter: GlobalFilterConfig::BlockExcept { block: Vec::new(), allow },
+            block_lists: block_lists.to_vec(),
+            ..Proxy::default()
+        };
+        let policy = proxy_blocklist_policy(&proxy, store.lists())
+            .map_err(|e| AppError::Invalid(e.to_string()))?;
+        let blocked_by: Vec<String> = policy
+            .iter()
+            .flat_map(|policy| policy.blocked_by(target))
+            .map(block_list_name)
+            .collect();
+        if !blocked_by.is_empty() {
+            result.allowed = Some(false);
+            result.reason = format!("destination {target} is blocked by {}", blocked_by.join(", "));
+        } else if mode != FilterMode::Allow || rules.is_empty() {
+            result.reason = format!("destination {target} is not in any blocklist");
+        }
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            result.reason.push_str(&format!(" (not checked: {missing}, not downloaded yet)"));
+        }
+        Ok(result)
+    }
+
     /// Checks each non-zero port of a Tunnel draft's forward proxy or local forward against
     /// other saved Tunnels and the live OS socket table. A listener Tunnel `tunnel_id` itself
     /// holds (saved or while running) is not a conflict.
@@ -509,6 +596,84 @@ mod tests {
             test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), "example.org").allowed,
             Some(true)
         );
+    }
+
+    #[test]
+    fn parity_filter_exceptions_without_block_rules_deny_nothing() {
+        let allow = rules(&["ok.example"]);
+        let check = |target| test_filter_rules(FilterMode::BlockExcept, &[], Some(&allow), target);
+        let other = check("other.example");
+        assert_eq!(other.allowed, Some(true));
+        assert_eq!(other.reason, "destination other.example is not in the blocklist");
+        let excepted = check("ok.example");
+        assert_eq!(excepted.allowed, Some(true));
+        assert_eq!(excepted.reason, "destination ok.example is allowed by an allowlist exception");
+    }
+
+    #[tokio::test]
+    async fn parity_filter_checks_the_chosen_block_lists_like_a_proxy() {
+        let dir = TempDir::new();
+        let c = controller(&dir);
+        let mut saved = v2_proxy("p", "127.0.0.1", 1, 0);
+        saved.block_lists = vec!["hagezi-normal".into(), "stevenblack".into()];
+        c.upsert_proxy(saved).await.unwrap();
+        c.refresh_block_lists().await.unwrap();
+
+        let test = |mode, own: &[&str], allow: &[&str], lists: &[&str], target: &str| {
+            let result =
+                c.test_filter(mode, &rules(own), Some(&rules(allow)), &rules(lists), target).unwrap();
+            (result.allowed.unwrap(), result.reason)
+        };
+        let (block, except) = (FilterMode::Block, FilterMode::BlockExcept);
+        let answer = |allowed: bool, reason: &str| (allowed, reason.to_string());
+
+        assert_eq!(
+            test(block, &[], &[], &["hagezi-normal"], LISTED_HOST),
+            answer(false, "destination ads.example is blocked by HaGeZi Normal")
+        );
+        assert_eq!(
+            test(block, &[], &[], &["hagezi-normal", "stevenblack"], " ads.example "),
+            answer(false, "destination ads.example is blocked by HaGeZi Normal, Steven Black")
+        );
+        assert_eq!(
+            test(block, &["x.example"], &[], &["hagezi-normal"], "news.example"),
+            answer(true, "destination news.example is not in any blocklist")
+        );
+        // The user's own rules come first, and an exception wins over a list.
+        assert_eq!(
+            test(block, &[LISTED_HOST], &[], &["hagezi-normal"], LISTED_HOST),
+            answer(false, "destination ads.example is blocklisted")
+        );
+        assert_eq!(
+            test(except, &[], &[LISTED_HOST], &["hagezi-normal", "hagezi-tif"], LISTED_HOST),
+            answer(true, "destination ads.example is allowed by an allowlist exception")
+        );
+        // A list that is not downloaded yet is named, whatever the other lists say.
+        assert_eq!(
+            test(block, &[], &[], &["hagezi-tif", "adguard-dns"], LISTED_HOST),
+            answer(
+                true,
+                "destination ads.example is not in any blocklist (not checked: HaGeZi Threat \
+                 Intelligence Feeds, AdGuard DNS filter, not downloaded yet)"
+            )
+        );
+        assert_eq!(
+            test(block, &[], &[], &["hagezi-normal", "hagezi-tif"], LISTED_HOST),
+            answer(
+                false,
+                "destination ads.example is blocked by HaGeZi Normal (not checked: HaGeZi Threat \
+                 Intelligence Feeds, not downloaded yet)"
+            )
+        );
+        // Without lists, nothing changes.
+        assert_eq!(
+            test(block, &[], &[], &[], LISTED_HOST),
+            answer(true, "no rules are set, so every destination is allowed")
+        );
+        assert!(matches!(
+            c.test_filter(block, &[], None, &rules(&["nope"]), LISTED_HOST),
+            Err(AppError::Invalid(_))
+        ));
     }
 
     #[test]

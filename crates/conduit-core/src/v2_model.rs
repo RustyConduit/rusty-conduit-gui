@@ -474,6 +474,9 @@ pub struct Proxy {
     pub routing: RoutingTablesConfig,
     #[serde(default)]
     pub filter: GlobalFilterConfig,
+    /// Ids of the subscribed blocklists (see [`crate::BLOCK_LISTS`]), never URLs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_lists: Vec<String>,
     /// Block HTTP/HTTPS traffic over SOCKS4/4a/5 (works with or without MITM).
     #[serde(default)]
     pub socks_block_web: bool,
@@ -496,6 +499,7 @@ impl Default for Proxy {
             profiles: Vec::new(),
             routing: RoutingTablesConfig::default(),
             filter: GlobalFilterConfig::default(),
+            block_lists: Vec::new(),
             socks_block_web: false,
             mitm: None,
             logging: LoggingConfig::default(),
@@ -764,6 +768,17 @@ mod tests {
         let value = serde_json::to_value(NetworkConfig::default()).unwrap();
         assert_eq!(value["connect_timeout"], json!(10));
         assert_eq!(value["tcp_keepalive"], json!(60));
+    }
+
+    #[test]
+    fn proxy_block_lists_default_to_empty_and_are_only_written_when_set() {
+        let mut proxy: Proxy = serde_json::from_value(json!({ "name": "main" })).unwrap();
+        assert!(proxy.block_lists.is_empty());
+        assert!(serde_json::to_value(&proxy).unwrap().get("block_lists").is_none());
+
+        proxy.block_lists = vec!["hagezi-pro".into()];
+        assert_eq!(serde_json::to_value(&proxy).unwrap()["block_lists"], json!(["hagezi-pro"]));
+        assert_eq!(round_trip(&proxy), proxy);
     }
 
     #[test]

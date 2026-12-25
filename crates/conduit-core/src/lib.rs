@@ -6,6 +6,7 @@
 //! session start.
 
 mod airswitch_import;
+mod block_lists;
 mod known_hosts_import;
 mod mapping;
 mod migrate_v2;
@@ -18,6 +19,7 @@ mod v2_validate;
 mod validate;
 
 pub use airswitch_import::{import_airswitch_bak, AirSwitchImport, ExtractedSecret, ImportError};
+pub use block_lists::{block_list, block_list_ids, BlockListGroup, BlockListInfo, BLOCK_LISTS};
 pub use known_hosts_import::{parse_openssh_known_hosts_for_host, ImportedHostKey};
 pub use mapping::{mitm_bypass_hosts, mitm_tls_warning, mitm_upstream_tls, to_engine_config, EngineConfig, MappingError};
 pub use migrate_v2::{
@@ -37,7 +39,7 @@ pub use toml_io::{
     SwitchTomlImport, TomlExport, TomlExportError, TomlImportError,
 };
 pub use v2_mapping::{
-    global_filter, proxy_mitm_options, proxy_referenced_forwards, proxy_referenced_targets,
+    global_filter, proxy_blocklist_policy, proxy_mitm_options, proxy_referenced_forwards, proxy_referenced_targets,
     proxy_referenced_tunnels, proxy_server_options, proxy_to_routing_input,
     proxy_vault_secret_refs, tunnel_forward_filter, tunnel_to_engine_config,
 };

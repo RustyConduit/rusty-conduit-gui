@@ -2,11 +2,14 @@
 //! logs, Route Tester and Test Upstream results, error messages, app data files, and the
 //! generated OpenSSH files.
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use conduit_blocklists::{Download, Fetch};
 use conduit_core::{
     AuthMethod, CliTomlFormat, ForwardConfig, HopEntry, HostKeyLookup, HostKeyRecord, HostProfile, KeyId,
     KeySource, KnownHostsStore, ListenerConfig, MitmCaId, MitmConfig, Proxy, RouteInbound,
@@ -62,11 +65,25 @@ impl Drop for TempDir {
     }
 }
 
+/// Refuses every blocklist download, so the scan never uses the network.
+struct NoDownloads;
+
+impl Fetch for NoDownloads {
+    fn fetch<'a>(
+        &'a self,
+        _path: &'a str,
+        _etag: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Download, String>> + Send + 'a>> {
+        Box::pin(async { Err("downloads are off in this test".to_string()) })
+    }
+}
+
 fn options() -> ControllerOptions {
     ControllerOptions {
         argon: FAST_ARGON,
         manager: ManagerConfig::default(),
         keyring: Arc::new(MemoryKeyringBackend::new()),
+        blocklist_fetch: Arc::new(NoDownloads),
     }
 }
 

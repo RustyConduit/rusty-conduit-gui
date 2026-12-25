@@ -122,6 +122,16 @@ export function formatDate(epochSeconds: number): string {
   });
 }
 
+/** How long ago a moment was, such as `2 h ago`. */
+export function formatAgo(epochSeconds: number, nowSeconds = Date.now() / 1000): string {
+  const seconds = Math.max(0, nowSeconds - epochSeconds);
+  if (seconds < 60) return "just now";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)} h ago`;
+  const days = Math.floor(seconds / 86_400);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+}
+
 export type LogLevel = "error" | "warn" | "info" | "debug";
 export type LogFilter = "all" | LogLevel;
 

@@ -5,6 +5,8 @@ import type {
   AirSwitchCommitResult,
   AirSwitchPreview,
   AutostartStatus,
+  BlockedHost,
+  BlockListView,
   CaView,
   DeleteResult,
   ExportSummary,
@@ -106,6 +108,10 @@ export interface CommandResults {
   import_known_host: HostKeyEntry;
   check_port_conflicts: PortConflictReport;
   test_filter_rules: FilterTestResult;
+  list_block_lists: BlockListView[];
+  refresh_block_lists: BlockListView[];
+  get_blocked_hosts: BlockedHost[];
+  clear_blocked_hosts: void;
   check_openssh_binary: OpenSshBinaryInfo;
   export_config: ExportSummary;
   import_config: ImportSummary;

@@ -1,6 +1,8 @@
 # RustyConduit
 
-One system tray app and **Manage Window** for the whole RustyConduit proxy family. Build local **Proxies** whose traffic goes direct, through **SSH Tunnels**, through other upstream proxies, or wherever **Auto Switch** rules send it. Save, run, autostart, and auto-reconnect them all at once, without touching `~/.ssh`.
+**A small, fast proxy app that blocks ads and trackers.** Pick your [blocklists](#blocklists), then point your browser or any other app at it.
+
+It is one system tray app and **Manage Window** for the whole RustyConduit proxy family. Build local **Proxies** whose traffic goes direct, through **SSH Tunnels**, through other upstream proxies, or wherever **Auto Switch** rules send it. Save, run, autostart, and auto-reconnect them all at once, without touching `~/.ssh`.
 
 Website: [rustyconduit.lazyway.io](https://rustyconduit.lazyway.io/), with guides and use cases for the whole family.
 
@@ -9,10 +11,11 @@ Website: [rustyconduit.lazyway.io](https://rustyconduit.lazyway.io/), with guide
 > with care, but nothing here is promised to be production-ready, and the proxies have **no
 > inbound authentication**. Keep them on loopback or a private network you control.
 
-Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace that embeds the shared [`rusty-conduit-engine`](https://github.com/RustyConduit/rusty-conduit-engine) (pinned to its `v0.8.2` tag). It replaces the earlier **Rusty Conduit (SSH)** app (`rusty-conduit-ssh-gui` `v0.1.0`); see [Upgrading from v0.1.0](docs/RELEASING.md#8-upgrading-from-v010-rusty-conduit-ssh-gui).
+Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace that embeds the shared [`rusty-conduit-engine`](https://github.com/RustyConduit/rusty-conduit-engine) (pinned to its `v0.9.0` tag). It replaces the earlier **Rusty Conduit (SSH)** app (`rusty-conduit-ssh-gui` `v0.1.0`); see [Upgrading from v0.1.0](docs/RELEASING.md#8-upgrading-from-v010-rusty-conduit-ssh-gui).
 
 ## Features
 
+- **Blocklists.** Block ads, trackers, and malware sites in every app that uses the Proxy, with 17 lists from HaGeZi, Steven Black, and AdGuard. The app updates them daily, shows what was blocked, and adds an exception in one click. See [Blocklists](#blocklists).
 - **Proxies and Tunnels.** A Proxy is a local HTTP/HTTPS and SOCKS4/4a/5 listener. A Tunnel is a saved SSH connection that Proxies can route through. Each Proxy runs in one of these modes: **Direct**, **Forward** (through an upstream proxy or a Tunnel), **Auto Switch** (rules with failover chains and a live Route Tester), or **External TOML** (linked to a CLI config file).
 - **Hot reload.** Saving a routing change on a running Proxy applies it without dropping open connections.
 - **Import and export.** Import AirSwitch / ZeroOmega `.bak` files, and import or export `config.toml` for all three CLIs (`rusty-conduit`, `rusty-conduit-ssh`, `rusty-conduit-switch`). Secrets move into the vault and are never written out in plaintext. App backups use format v2, and v1 backups from v0.1.0 still import.
@@ -25,11 +28,38 @@ Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace 
 - **Autostart and reconnect.** Per-user login autostart (`--tray`), single instance, and reconnect on wake from sleep.
 - **Smooth upgrade from v0.1.0.** The first launch moves the old app's vault, sessions, and settings to the new name. Linux packages and the Windows installer replace the old app.
 
+## Blocklists
+
+A Proxy can block the hosts on public blocklists. Pick lists on its **Filter** tab. The tab also shows which sites were blocked recently, and **Allow** adds an exception for one. Blocklists are off by default, and no list ships with the app.
+
+| Source on GitHub | Lists | Licence |
+| --- | --- | --- |
+| [HaGeZi DNS Blocklists](https://github.com/hagezi/dns-blocklists) | 5 general lists, from Light to Ultimate, and 10 for single topics | [GPL-3.0](https://github.com/hagezi/dns-blocklists/blob/main/LICENSE) |
+| [Steven Black hosts](https://github.com/StevenBlack/hosts) | Ads and malware | [MIT](https://github.com/StevenBlack/hosts/blob/master/license.txt) |
+| [AdGuard DNS filter](https://github.com/AdguardTeam/AdGuardSDNSFilter) | Ads and trackers | [GPL-3.0](https://github.com/AdguardTeam/AdGuardSDNSFilter/blob/master/LICENSE) |
+
+**What the app contacts.** It downloads the lists over HTTPS straight from `raw.githubusercontent.com`, not through your Proxies. It downloads a list once a saved Proxy uses it, checks it for a new version every day while the app runs, and also when you press **Update now**. Lists that no saved Proxy uses are not downloaded. Sites are checked against the lists on your computer.
+
+**What is covered.**
+
+- Only apps that use the Proxy are covered. Other traffic on your computer is not filtered.
+- The lists hold host names. An app that resolves names itself and sends the Proxy an IP address is not covered. For SOCKS, use `socks5h://` where the app offers it, so that the Proxy gets the name.
+
+- The lists block whole hosts, so ads that come from the site you are visiting still show. In a browser, the app works well next to a content blocker such as uBlock Origin.
+
+To choose per site what your browser sends through a Proxy, use [AirSwitch](https://airswitch.lazyway.io/). The [blocklists guide](https://github.com/RustyConduit/rusty-conduit-series/blob/main/docs/BLOCKLISTS.md) describes each list and how to use them on a server.
+
+> [!WARNING]
+> **Going back to v1.3.0 or older:** if a Proxy has blocklists and exceptions but no rules of its own to block, those versions treat the exceptions as an allowlist and refuse every other site. Set the Proxy's **Global filter** to **Disabled** before you go back.
+
+Backups keep your choice of lists, not the downloaded files. CLI `config.toml` files need list files of their own: an export names the lists and their URLs in its setup notes, and an import asks you to pick lists in the app.
+
 ## Workspace layout
 
 | Path | Purpose |
 | --- | --- |
 | `crates/conduit-core` | Data model for Proxies and Tunnels, validation, engine config mapping, import/export, and atomic persistence |
+| `crates/conduit-blocklists` | Downloads the subscribed blocklists from GitHub and keeps them on disk |
 | `crates/conduit-vault` | Envelope-encrypted secret vault (`vault.bin`) |
 | `crates/conduit-ssh` | `russh` multi-hop chain, host-key pinning, and scoped agent |
 | `crates/conduit-openssh` | Isolated, opt-in OpenSSH engine and the `conduit-worker` binary |
@@ -50,7 +80,7 @@ Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace 
     librsvg2-dev patchelf libdbus-1-dev libgtk-3-dev
   ```
 
-`Cargo.toml` pulls `rusty-conduit-engine` by tag (`tag = "v0.8.2"`), so no sibling checkout is needed. Cargo fetches it on the first build. If Cargo's built-in Git client fails (for example behind a proxy), set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+`Cargo.toml` pulls `rusty-conduit-engine` by tag (`tag = "v0.9.0"`), so no sibling checkout is needed. Cargo fetches it on the first build. If Cargo's built-in Git client fails (for example behind a proxy), set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
 ## Development
 

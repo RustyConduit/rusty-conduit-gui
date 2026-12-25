@@ -1,0 +1,23 @@
+[package]
+name = "conduit-blocklists"
+version = "0.1.0"
+edition = "2021"
+description = "Downloads, stores, and refreshes the subscribed blocklists for RustyConduit Proxies."
+license = "BSD-3-Clause"
+
+[dependencies]
+conduit-core = { path = "../conduit-core" }
+rusty-conduit-engine = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+flate2 = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

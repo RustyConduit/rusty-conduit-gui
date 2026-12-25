@@ -11,6 +11,7 @@ Owns everything under `crates/conduit-runtime/`. Inherits all root DOX rules and
 ## Local Contracts
 - Hot reload swaps a Proxy's `ArcSwap<RoutingState>` without dropping connections; non-reloadable changes (bind, ports, `max_connections`, MITM CA, log sinks) require a restart.
 - Running Tunnels register an external dialer that Proxies reference as a `tunnel` upstream; a down Tunnel returns `NotConnected` so failover chains fall through.
+- Every router built for a Proxy's traffic, tray overrides included, carries the Proxy's blocklists (`Inner::set_blocklists`) and reads the shared `Blocklists` table live, so a list update needs no reload. Hosts the lists refuse stay in memory (`src/blocked_hosts.rs`): never log them there or write them to disk. The Route Tester never records any.
 - Secrets are resolved in memory only and redacted (`src/logs.rs`) before anything is stored or emitted.
 - No HTTP response or DNS caching; hostnames routed to a Tunnel or upstream proxy stay unresolved.
 - Reconnect backoff resets only after a stable connection (`STABLE_UPTIME`).
@@ -21,12 +22,12 @@ Owns everything under `crates/conduit-runtime/`. Inherits all root DOX rules and
 
 ## Feature Map
 - **Tunnel manager** — supervises v2 Tunnels (hops, optional forward proxy/MITM, tunnel-level filtered dialers, reverse proxy (the engine's `ReverseProxy`, adapted in `src/reverse.rs`), port forwards, and in-process `-L` proxy forward dialers, which need no local listener) and exposes them as dialers. Start: `src/tunnel_manager.rs`. Files: `src/forward_dialer.rs`, `src/port_forward.rs`, `src/reverse.rs`, `src/backoff.rs`.
-- **Proxy manager and hot reload** — runs every saved Proxy, compiles hot-swappable routing (including tunnel and `-L` proxy-forward upstreams), resolves vaulted upstream passwords and MITM CA. Start: `src/proxy_manager.rs`. Files: `src/forward_dialer.rs`.
+- **Proxy manager and hot reload** — runs every saved Proxy, compiles hot-swappable routing (including tunnel and `-L` proxy-forward upstreams), resolves vaulted upstream passwords and MITM CA, applies each Proxy's selection of the shared blocklists, and remembers its recently blocked hosts. Start: `src/proxy_manager.rs`. Files: `src/forward_dialer.rs`, `src/blocked_hosts.rs`.
 - **External TOML link mode** — follows a linked `rusty-conduit-switch` `config.toml` with `notify` file events on its parent directory (including Kubernetes `..data` symlink swaps; polling fallback where OS events are unavailable) and reloads on change. Start: `src/toml_watcher.rs`.
 - **Logs and events** — bounded, redacted per-session logs and the UI event bus. Start: `src/logs.rs`. Files: `src/events.rs`.
 - **Wake reconnect** — OS resume-from-sleep listener. Start: `src/wake.rs`.
 - **Process hardening** — keeps decrypted secrets out of core dumps. Start: `src/hardening.rs`.
-- **Integration tests** — headless E2E of OpenSSH, and Tunnels + Proxies on loopback. Start: `tests/u2_tunnels_proxies.rs`. Files: `tests/e2e_tunnels.rs`, `tests/openssh_tunnels.rs`.
+- **Integration tests** — headless E2E of OpenSSH, blocklists, and Tunnels + Proxies on loopback. Start: `tests/u2_tunnels_proxies.rs`. Files: `tests/blocklists.rs`, `tests/e2e_tunnels.rs`, `tests/openssh_tunnels.rs`.
 
 ## Child DOX Index
 - (none)

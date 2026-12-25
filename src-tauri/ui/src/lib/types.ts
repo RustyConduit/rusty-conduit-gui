@@ -421,6 +421,40 @@ export interface FilterTestResult {
   rule_errors: RuleError[];
 }
 
+export type BlockListGroup = "hagezi_multi" | "hagezi_targeted" | "other";
+
+/** One offered blocklist with its current state. Times are Unix seconds. */
+export interface BlockListView {
+  id: string;
+  title: string;
+  description: string;
+  group: BlockListGroup;
+  /** Where the list is downloaded from. */
+  url: string;
+  homepage: string;
+  /** A saved Proxy uses it. */
+  in_use: boolean;
+  downloading: boolean;
+  /** Blocked names loaded now. */
+  names: number;
+  /** When the stored copy was downloaded. */
+  updated_at: number | null;
+  /** The last successful check. */
+  checked_at: number | null;
+  /** The last problem, cleared by a success. */
+  error: string | null;
+}
+
+/** A host that a Proxy's blocklists refused. */
+export interface BlockedHost {
+  host: string;
+  /** Ids of the lists that blocked it last time. */
+  lists: string[];
+  count: number;
+  /** Unix time in milliseconds. */
+  last_seen: number;
+}
+
 /** The result of checking a configured `ssh` program. */
 export interface OpenSshBinaryInfo {
   requested: string;
@@ -758,6 +792,8 @@ export interface Proxy {
   profiles: UpstreamProfile[];
   routing: RoutingTablesConfig;
   filter: GlobalFilterConfig;
+  /** Ids of the subscribed blocklists. Left out when there are none. */
+  block_lists?: string[];
   socks_block_web: boolean;
   mitm: MitmConfig | null;
   logging: LoggingConfig;
@@ -924,4 +960,6 @@ export type TunnelEvent = { event: "state_changed"; tunnel_id: TunnelId; state: 
 export interface V2EventHandlers {
   onProxyEvent(event: ProxyEvent): void;
   onTunnelEvent(event: TunnelEvent): void;
+  /** Payload of `block-lists-changed`: every offered list with its current state. */
+  onBlockLists(lists: BlockListView[]): void;
 }

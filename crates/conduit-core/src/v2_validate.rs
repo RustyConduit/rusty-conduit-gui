@@ -21,6 +21,7 @@ use rusty_conduit_engine::routing::{RoutingError, PROFILE_BLOCK, PROFILE_DIRECT}
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::block_lists::{block_list, BlockListGroup};
 use crate::model::{ForwardDirection, ForwardProxyProtocol, LoggingConfig};
 use crate::v2_mapping::{build_routing_input, proxy_referenced_targets};
 use crate::v2_model::{GlobalFilterConfig, Proxy, TargetRef, Tunnel, TunnelId, UpstreamKind};
@@ -50,6 +51,14 @@ pub enum ProxyValidateError {
     InvalidLogLevel(String),
     #[error("{0}")]
     InvalidLogFormat(String),
+    #[error("unknown blocklist {0:?}")]
+    UnknownBlockList(String),
+    #[error("blocklist {0:?} is selected twice")]
+    DuplicateBlockList(String),
+    #[error("pick only one HaGeZi Multi list")]
+    MultipleHageziMulti,
+    #[error("Allowlist mode already blocks everything else; blocklists cannot be combined with it")]
+    BlockListsWithAllowlist,
     #[error("two upstream profiles are named `{0}`: profile names must be unique")]
     DuplicateProfile(String),
     #[error("`{0}` is a reserved profile name and cannot be used for an upstream profile")]
@@ -87,6 +96,31 @@ fn logging_problem(logging: &LoggingConfig) -> Option<Result<String, String>> {
         return Some(Err(message));
     }
     None
+}
+
+/// Check a Proxy's subscribed blocklists against the catalogue and its own filter.
+fn check_block_lists(proxy: &Proxy) -> Result<(), ProxyValidateError> {
+    let mut seen = BTreeSet::new();
+    let mut multi = 0;
+    for id in &proxy.block_lists {
+        let list =
+            block_list(id).ok_or_else(|| ProxyValidateError::UnknownBlockList(id.clone()))?;
+        if !seen.insert(list.id) {
+            return Err(ProxyValidateError::DuplicateBlockList(id.clone()));
+        }
+        if list.group == BlockListGroup::HageziMulti {
+            multi += 1;
+        }
+    }
+    if multi > 1 {
+        return Err(ProxyValidateError::MultipleHageziMulti);
+    }
+    if let GlobalFilterConfig::Allow(rules) = &proxy.filter {
+        if !rules.is_empty() && !proxy.block_lists.is_empty() {
+            return Err(ProxyValidateError::BlockListsWithAllowlist);
+        }
+    }
+    Ok(())
 }
 
 /// Validate a [`Tunnel`], returning the first `FATAL` problem found.
@@ -250,6 +284,8 @@ fn validate_proxy_inner(
             filter_rules("filter_block", block, invalid)?;
         }
     }
+
+    check_block_lists(proxy)?;
 
     match logging_problem(&proxy.logging) {
         Some(Ok(message)) => return Err(ProxyValidateError::InvalidLogLevel(message)),
@@ -558,6 +594,64 @@ mod tests {
             validate_proxy(&p, &[id], &[]),
             Err(ProxyValidateError::InvalidLogFormat(_))
         ));
+    }
+
+    /// The error of a valid Proxy that uses these blocklists and this filter.
+    fn block_list_error(ids: &[&str], filter: GlobalFilterConfig) -> Option<ProxyValidateError> {
+        let tunnel = Tunnel { id: TunnelId::new(), ..tunnel() };
+        let mut p = proxy(tunnel.id);
+        p.block_lists = ids.iter().map(|id| id.to_string()).collect();
+        p.filter = filter;
+        validate_proxy_with_tunnels(&p, &[tunnel], &[]).err()
+    }
+
+    #[test]
+    fn proxy_accepts_block_lists() {
+        let ids = ["hagezi-pro", "hagezi-tif", "hagezi-social", "stevenblack", "adguard-dns"];
+        let allow = vec!["ok.example".to_string()];
+        for filter in [
+            GlobalFilterConfig::Off,
+            GlobalFilterConfig::Allow(Vec::new()),
+            GlobalFilterConfig::Block(vec!["ads.example".into()]),
+            GlobalFilterConfig::BlockExcept { block: Vec::new(), allow },
+        ] {
+            let err = block_list_error(&ids, filter.clone());
+            assert!(err.is_none(), "{filter:?}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn proxy_rejects_an_unknown_block_list() {
+        let err = block_list_error(&["x"], GlobalFilterConfig::Off).unwrap();
+        assert!(matches!(&err, ProxyValidateError::UnknownBlockList(id) if id == "x"));
+        assert_eq!(err.to_string(), "unknown blocklist \"x\"");
+    }
+
+    #[test]
+    fn proxy_rejects_a_repeated_block_list() {
+        let ids = ["hagezi-pro", "stevenblack", "hagezi-pro"];
+        let err = block_list_error(&ids, GlobalFilterConfig::Off).unwrap();
+        assert!(matches!(&err, ProxyValidateError::DuplicateBlockList(id) if id == "hagezi-pro"));
+    }
+
+    #[test]
+    fn proxy_rejects_two_hagezi_multi_lists() {
+        let err =
+            block_list_error(&["hagezi-light", "hagezi-pro"], GlobalFilterConfig::Off).unwrap();
+        assert!(matches!(err, ProxyValidateError::MultipleHageziMulti));
+        assert_eq!(err.to_string(), "pick only one HaGeZi Multi list");
+    }
+
+    #[test]
+    fn proxy_rejects_block_lists_with_an_allowlist() {
+        let filter = GlobalFilterConfig::Allow(vec!["example.com".into()]);
+        assert!(block_list_error(&[], filter.clone()).is_none());
+        let err = block_list_error(&["stevenblack"], filter).unwrap();
+        assert!(matches!(err, ProxyValidateError::BlockListsWithAllowlist));
+        assert_eq!(
+            err.to_string(),
+            "Allowlist mode already blocks everything else; blocklists cannot be combined with it"
+        );
     }
 
     #[test]

@@ -491,6 +491,9 @@ describe("proxyErrors", () => {
     assert.ok(proxyErrors({ ...p, network: { ...p.network, tcp_keepalive_interval: 0 } }, [TUNNEL_ID])["network.tcp_keepalive_interval"]);
     assert.deepEqual(proxyErrors({ ...p, network: { ...p.network, tcp_keepalive: 0, tcp_keepalive_retries: 0 } }, [TUNNEL_ID]), {});
     assert.ok(proxyErrors({ ...p, filter: { block: ["ok.example", "bad*.example"] } }, [TUNNEL_ID])["filter.block:1"]);
+    assert.deepEqual(proxyErrors({ ...p, block_lists: ["hagezi-pro", "stevenblack"] }, [TUNNEL_ID]), {});
+    assert.ok(proxyErrors({ ...p, block_lists: ["hagezi-pro", "hagezi-light"] }, [TUNNEL_ID])["filter.block_lists"]);
+    assert.ok(proxyErrors({ ...p, filter: { allow: ["ok.example"] }, block_lists: ["stevenblack"] }, [TUNNEL_ID])["filter.block_lists"]);
     assert.ok(proxyErrors({ ...p, logging: { ...p.logging, level: "loud" } }, [TUNNEL_ID])["logging.level"]);
   });
 

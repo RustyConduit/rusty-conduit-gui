@@ -1,10 +1,13 @@
 //! Shared test fixtures: temp directories, cheap controllers, and a loopback SSH server.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use conduit_blocklists::{Download, Fetch};
 use conduit_core::{AuthMethod, ForwardConfig, HopEntry, HostProfile, SessionProfile, TunnelId};
 use conduit_runtime::{HostKeyPrompt, ManagerConfig, SessionState};
 use conduit_vault::{generate_key, Argon2Params, KeyGenAlgorithm, KeyringBackend, MemoryKeyringBackend};
@@ -48,11 +51,40 @@ impl Drop for TempDir {
     }
 }
 
+/// The one name every list from [`FakeFetch`] blocks.
+pub const LISTED_HOST: &str = "ads.example";
+
+/// Answers every blocklist download with [`LISTED_HOST`], without the network.
+#[derive(Default)]
+pub struct FakeFetch {
+    paths: Mutex<Vec<String>>,
+}
+
+impl FakeFetch {
+    /// The paths downloaded so far, in order.
+    pub fn paths(&self) -> Vec<String> {
+        self.paths.lock().unwrap().clone()
+    }
+}
+
+impl Fetch for FakeFetch {
+    fn fetch<'a>(
+        &'a self,
+        path: &'a str,
+        _etag: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Download, String>> + Send + 'a>> {
+        self.paths.lock().unwrap().push(path.into());
+        let text = format!("{LISTED_HOST}\n");
+        Box::pin(async move { Ok(Download { not_modified: false, etag: None, text }) })
+    }
+}
+
 pub fn test_options() -> ControllerOptions {
     ControllerOptions {
         argon: FAST_ARGON,
         manager: ManagerConfig::default(),
         keyring: Arc::new(MemoryKeyringBackend::new()),
+        blocklist_fetch: Arc::new(FakeFetch::default()),
     }
 }
 

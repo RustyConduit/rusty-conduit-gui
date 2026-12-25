@@ -11,6 +11,7 @@ import {
 } from "./validate";
 import type {
   AuthMethod,
+  BlockListView,
   CaView,
   CloseChoice,
   HopEntry,
@@ -224,6 +225,10 @@ class AppStore {
   proxies = $state.raw<ProxyView[]>([]);
   tunnels = $state.raw<TunnelView[]>([]);
   profileLibrary = $state.raw<UpstreamProfile[]>([]);
+  /** Every offered blocklist with its live state. */
+  blockLists = $state.raw<BlockListView[]>([]);
+  /** An Update now is running. */
+  updatingBlockLists = $state(false);
   vault = $state.raw<VaultStatus>({ initialized: false, unlocked: false, keyring: false });
   /** False until the backend has reported the vault, so a failed load never offers "create". */
   vaultKnown = $state(false);
@@ -362,7 +367,8 @@ class AppStore {
     this.#snapshotsInFlight += 1;
     try {
       const revision = (await api.getRuntimeSnapshots()).config_revision;
-      const [hosts, presets, keys, cas, vault, pins, proxies, tunnels, library] =
+      const listsBefore = this.blockLists;
+      const [hosts, presets, keys, cas, vault, pins, proxies, tunnels, library, blockLists] =
         await Promise.all([
           api.listHosts(),
           api.listForwardPresets(),
@@ -373,7 +379,10 @@ class AppStore {
           api.listProxies(),
           api.listTunnels(),
           api.listProfileLibrary(),
+          api.listBlockLists(),
         ]);
+      // An event that arrived meanwhile can be newer than this answer, but it cannot be older.
+      if (this.blockLists === listsBefore) this.blockLists = blockLists;
       this.proxies = proxies;
       this.tunnels = tunnels;
       this.profileLibrary = library;
@@ -391,6 +400,17 @@ class AppStore {
       return false;
     } finally {
       this.#finishSnapshot();
+    }
+  }
+
+  /** Checks every list in use for a new version now. Throws what the backend reports. */
+  async updateBlockLists(): Promise<void> {
+    if (this.updatingBlockLists) return;
+    this.updatingBlockLists = true;
+    try {
+      this.blockLists = await api.refreshBlockLists();
+    } finally {
+      this.updatingBlockLists = false;
     }
   }
 
@@ -1309,6 +1329,7 @@ async function subscribeStore(store: AppStore): Promise<() => void> {
     const unlistenV2 = await subscribeV2Events({
       onProxyEvent: (event) => store.handleProxyEvent(event),
       onTunnelEvent: (event) => store.handleTunnelEvent(event),
+      onBlockLists: (lists) => (store.blockLists = lists),
     });
     return () => {
       unlistenShell();

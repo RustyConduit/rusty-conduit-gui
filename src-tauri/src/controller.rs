@@ -4,6 +4,7 @@
 //! managers. Secrets only ever flow inward: methods accept [`SecretInput`], which
 //! cannot be serialized, and return opaque metadata.
 
+pub mod block_lists;
 pub mod export;
 pub mod hosts;
 pub mod import_export;
@@ -24,6 +25,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use conduit_blocklists::{BlocklistStore, Fetch, GithubFetch};
 use conduit_core::{
     load_known_hosts, load_or_migrate_app_config, migrate_tunnel_profiles, save_app_config,
     save_known_hosts, AppConfig, KeyId, KnownHostsStore, Proxy, ProxyValidateError, SecretRef,
@@ -196,11 +198,14 @@ pub struct SecretMeta {
     pub has_secret: bool,
 }
 
-/// Construction settings. Tests swap in a memory keyring and cheap Argon2 parameters.
+/// Construction settings. Tests swap in a memory keyring, cheap Argon2 parameters, and
+/// blocklist downloads that never use the network.
 pub struct ControllerOptions {
     pub argon: Argon2Params,
     pub manager: ManagerConfig,
     pub keyring: Arc<dyn KeyringBackend + Send + Sync>,
+    /// Downloads blocklists.
+    pub blocklist_fetch: Arc<dyn Fetch>,
 }
 
 impl Default for ControllerOptions {
@@ -209,6 +214,7 @@ impl Default for ControllerOptions {
             argon: Argon2Params::BASELINE,
             manager: ManagerConfig::default(),
             keyring: Arc::new(OsKeyringBackend::new()),
+            blocklist_fetch: Arc::new(GithubFetch),
         }
     }
 }
@@ -232,6 +238,10 @@ struct Inner {
     manager_config: ManagerConfig,
     tunnels: Arc<TunnelManager>,
     proxies: Arc<ProxyManager>,
+    /// The subscribed blocklists: their files, and the table the Proxy manager reads.
+    block_lists: Arc<BlocklistStore>,
+    /// Held while the wanted lists are computed and synced, so an older choice never wins.
+    block_list_sync: tokio::sync::Mutex<()>,
     /// Keeps concurrent saves of `known_hosts.json` in order.
     known_hosts_save: Mutex<()>,
     /// Serializes vault creation and unlocking.
@@ -346,11 +356,11 @@ impl AppController {
         for tunnel in &config.tunnels {
             tunnels.upsert_tunnel(tunnel.clone());
         }
-        let proxies = Arc::new(ProxyManager::new(
-            Arc::clone(&tunnels),
-            Arc::clone(&vault),
-            manager_config.clone(),
-        ));
+        let block_lists = BlocklistStore::open(dir.join("blocklists"), options.blocklist_fetch);
+        let proxies = Arc::new(
+            ProxyManager::new(Arc::clone(&tunnels), Arc::clone(&vault), manager_config.clone())
+                .with_blocklists(Arc::clone(block_lists.lists())),
+        );
         for proxy in &config.proxies {
             register_stopped_proxy(&proxies, proxy.clone());
         }
@@ -366,6 +376,8 @@ impl AppController {
                 manager_config,
                 tunnels,
                 proxies,
+                block_lists,
+                block_list_sync: tokio::sync::Mutex::new(()),
                 known_hosts_save: Mutex::new(()),
                 vault_lifecycle: Mutex::new(()),
                 tested_host_keys: Mutex::new(HashMap::new()),

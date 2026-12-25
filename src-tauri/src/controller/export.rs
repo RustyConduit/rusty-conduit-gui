@@ -1322,6 +1322,72 @@ mod tests {
         assert!(target.list_forward_presets().iter().any(|p| p.id == mine.id && p.name == "Shared DB"));
     }
 
+    fn proxy_with_lists(lists: &[&str]) -> Proxy {
+        Proxy {
+            name: "lists".into(),
+            listeners: conduit_core::ListenerConfig {
+                http_port: 1,
+                socks_port: 0,
+                ..conduit_core::ListenerConfig::default()
+            },
+            block_lists: lists.iter().map(|id| id.to_string()).collect(),
+            ..Proxy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn blocklist_ids_travel_with_a_backup_but_the_downloaded_lists_do_not() {
+        let source_dir = TempDir::new();
+        let source = unlocked(&source_dir).await;
+        let saved = source
+            .upsert_proxy(proxy_with_lists(&["hagezi-pro", "stevenblack"]))
+            .await
+            .unwrap()
+            .profile;
+        source.refresh_block_lists().await.unwrap();
+        let stored = source_dir.path().join("blocklists").join("hagezi-pro.txt");
+        assert!(fs::read_to_string(stored).unwrap().contains(LISTED_HOST));
+
+        let plain = source_dir.path().join("plain.json");
+        source.export_config(&plain, false, None).unwrap();
+        assert!(!fs::read_to_string(&plain).unwrap().contains(LISTED_HOST));
+        let sealed = bundle(&source, &source_dir);
+
+        for (path, pass) in [(plain, None), (sealed, pass())] {
+            let dir = TempDir::new();
+            let target = unlocked(&dir).await;
+            let summary = target.import_config(&path, pass, false).unwrap();
+            assert_eq!(summary.proxies_added, 1);
+            assert_eq!(target.proxy_profile(saved.id).unwrap().block_lists, saved.block_lists);
+            assert!(!dir.path().join("blocklists").exists(), "a backup restores no list files");
+        }
+    }
+
+    /// A linked file whose `allow` holds exceptions to its lists must not become an allowlist, or
+    /// the app's own lists could not be picked for it.
+    #[tokio::test]
+    async fn external_toml_with_block_lists_keeps_allow_as_exceptions() {
+        let dir = TempDir::new();
+        let c = controller(&dir);
+        let saved = c.upsert_proxy(proxy_with_lists(&["hagezi-pro"])).await.unwrap().profile;
+        let path = dir.path().join("linked.toml");
+        fs::write(
+            &path,
+            "http_port = 1\nsocks_port = 0\nallow = [\"ok.example\"]\n\
+             block_lists = [\"/lists/pro.txt\"]\n[routing]\ndefault = \"direct\"\n",
+        )
+        .unwrap();
+        let linked = c.link_proxy_external_toml(saved.id, path, 500).await.unwrap().profile;
+        assert_eq!(
+            linked.filter,
+            conduit_core::GlobalFilterConfig::BlockExcept {
+                block: Vec::new(),
+                allow: vec!["ok.example".into()],
+            }
+        );
+        assert_eq!(linked.block_lists, saved.block_lists);
+    }
+
     #[tokio::test]
     async fn an_encrypted_backup_without_secrets_restores_like_a_plain_one() {
         let dir = TempDir::new();

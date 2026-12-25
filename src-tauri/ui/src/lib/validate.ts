@@ -1,5 +1,6 @@
 // Client-side checks that mirror the backend's rules, so problems show next to the field.
 
+import { blockListsError } from "./blockLists.ts";
 import type {
   HostProfile,
   LoggingConfig,
@@ -583,6 +584,9 @@ export function proxyErrors(
       });
     }
   }
+
+  const listsProblem = blockListsError(proxy.filter, proxy.block_lists ?? []);
+  if (listsProblem) errors["filter.block_lists"] = listsProblem;
 
   loggingErrors(errors, proxy.logging);
 
