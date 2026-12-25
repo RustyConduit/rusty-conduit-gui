@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AccessRecordView,
@@ -64,6 +65,7 @@ import type {
   V2EventHandlers,
 } from "./types";
 import type { CommandName, CommandResults } from "./commands";
+import type { Theme } from "./theme";
 
 /** A failed command. `no_backend` means the page is running outside the desktop app. */
 export class ApiError extends Error {
@@ -105,6 +107,17 @@ export async function openExternal(url: string): Promise<void> {
     window.open(url, "_blank", "noopener,noreferrer");
   } catch (error) {
     throw toApiError(error);
+  }
+}
+
+/** Colors the window frame and native dialogs to match the page. `auto` follows the system. */
+export async function setWindowTheme(theme: Theme): Promise<void> {
+  if (!hasBackend()) return;
+  try {
+    await getCurrentWindow().setTheme(theme === "auto" ? null : theme);
+  } catch (error) {
+    // Cosmetic: the page itself already has the theme.
+    console.warn("could not set the window theme", error);
   }
 }
 

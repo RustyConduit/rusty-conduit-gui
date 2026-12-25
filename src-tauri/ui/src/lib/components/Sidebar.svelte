@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { setWindowTheme } from "../api";
   import { isActive, statusOf } from "../format";
   import { reorderList } from "../routingRows";
   import { NEW_SESSION_ID, store, type NavView } from "../stores.svelte";
+  import { THEMES, applyTheme, storeTheme, storedTheme, type Theme } from "../theme";
   import type { ProxyView, TunnelView, Usage } from "../types";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
   import ModalDialog from "./ModalDialog.svelte";
@@ -22,6 +24,15 @@
     { view: "settings", label: "Settings" },
     { view: "about", label: "About" },
   ];
+
+  let theme = $state<Theme>(storedTheme());
+
+  function setTheme(next: Theme) {
+    theme = next;
+    storeTheme(next);
+    applyTheme(next);
+    void setWindowTheme(next);
+  }
 
   const query = $derived(store.search.trim().toLowerCase());
   const proxies = $derived(
@@ -443,6 +454,18 @@
       </button>
     {/each}
   </nav>
+  <div class="segmented theme-switch" role="group" aria-label="Theme">
+    {#each THEMES as option (option.value)}
+      <button
+        type="button"
+        aria-pressed={theme === option.value}
+        title={option.value === "auto" ? "Follow the system theme" : `Always use the ${option.value} theme`}
+        onclick={() => setTheme(option.value)}
+      >
+        {option.label}
+      </button>
+    {/each}
+  </div>
 </aside>
 
 {#if menu}
