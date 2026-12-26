@@ -267,4 +267,6 @@ Run the same gates as CI (`.github/workflows/ci.yml`) from the repo root before 
 - IPC contract: `CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib commands::tests::every_ && (cd src-tauri/ui && npm run check)` (CI runs it on Linux)
 - Linux only: `RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon`
 
+Do not run `cargo fmt`: the code is not formatted with it, CI does not check it, and it rewrites about 80 files. Match the style of the surrounding code by hand.
+
 Each child doc lists the narrower checks for its own subtree.
