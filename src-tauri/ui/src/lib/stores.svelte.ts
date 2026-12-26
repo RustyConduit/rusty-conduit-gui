@@ -67,11 +67,11 @@ export type LogTarget =
   | { kind: "proxy"; id: ProxyId }
   | { kind: "tunnel"; id: TunnelId };
 
-/** The outcome of the latest Proxy save, for the `gen #N · hot-reloaded` header. */
+/** The outcome of the latest Proxy save, for the editor's `Saved` button label and reload error. */
 export interface ProxySaveNote {
   proxyId: ProxyId;
-  configGeneration: number;
-  reloaded: boolean;
+  /** The running Proxy uses the saved settings, by a hot reload or a restart. */
+  applied: boolean;
   reloadError: string | null;
 }
 /**
@@ -828,8 +828,7 @@ class AppStore {
     }
     this.proxySaveNote = {
       proxyId: id,
-      configGeneration: result.snapshot.config_generation,
-      reloaded: result.reloaded,
+      applied: result.reloaded,
       reloadError: result.reload_error,
     };
     const viewed: ProxyView = { profile: result.profile, snapshot: result.snapshot };
@@ -956,9 +955,14 @@ class AppStore {
     await this.#deleteOrphanedSecrets();
   }
 
+  /** Ends the `Saved` button label of `note`, unless a newer save replaced it. */
+  expireSaveNote(note: ProxySaveNote): void {
+    if (this.proxySaveNote === note) this.proxySaveNote = { ...note, applied: false };
+  }
+
   /**
    * Saves the selected Proxy. A running Proxy hot-reloads; the outcome is kept in
-   * `proxySaveNote` for the `gen #N · hot-reloaded` / `Restart to Apply` header.
+   * `proxySaveNote` for the `Saved` button label and the reload error.
    */
   async saveProxy(restart = false): Promise<void> {
     const id = this.selectedProxyId;
@@ -974,8 +978,7 @@ class AppStore {
       if (this.selectedProxyId === id) this.selectedProxyId = savedId;
       this.proxySaveNote = {
         proxyId: savedId,
-        configGeneration: result.snapshot.config_generation,
-        reloaded: result.reloaded,
+        applied: result.reloaded,
         reloadError: result.reload_error,
       };
       const viewed: ProxyView = { profile: result.profile, snapshot: result.snapshot };
@@ -984,7 +987,7 @@ class AppStore {
         : [...this.proxies, viewed];
       if (restart) {
         await api.restartProxy(savedId);
-        this.proxySaveNote = null;
+        this.proxySaveNote = { proxyId: savedId, applied: true, reloadError: null };
       }
       await this.refresh();
       await this.#deleteOrphanedSecrets();

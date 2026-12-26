@@ -132,6 +132,24 @@
     saved && store.proxySaveNote?.proxyId === saved.profile.id ? store.proxySaveNote : null,
   );
   const restartRequired = $derived(!!snapshot && (snapshot.restart_required || !!running?.restart_required));
+  /** News for a few seconds after a save, once the Proxy runs with everything that was saved. */
+  const changesApplied = $derived(
+    running !== null &&
+      !restartRequired &&
+      !store.savingProxy &&
+      !store.proxyDirty &&
+      !!saveNote?.applied &&
+      !saveNote.reloadError,
+  );
+  $effect(() => {
+    const note = saveNote;
+    if (!note?.applied) return;
+    // A new edit ends it for good, so that Discard does not bring it back.
+    if (store.proxyDirty) return store.expireSaveNote(note);
+    if (!changesApplied) return;
+    const timer = setTimeout(() => store.expireSaveNote(note), 5000);
+    return () => clearTimeout(timer);
+  });
   const overrideProfile = $derived(running?.override_profile ?? null);
   const tunnels = $derived(store.tunnels.map((t) => t.profile));
   const profileCounters = $derived(Object.entries(snapshot?.profile_counters ?? {}));
@@ -264,11 +282,7 @@
     {:else if isNew}
       <span class="pill idle">Not saved</span>
     {/if}
-    {#if running}
-      <span class="pill idle" title="Config generation running now">
-        gen #{running.config_generation}{#if saveNote?.reloaded} · hot-reloaded{/if}
-      </span>
-    {/if}
+    <span class="sr-only" role="status">{changesApplied ? "Saved and applied" : ""}</span>
     {#if overrideProfile !== null && saved}
       <span class="pill busy" title="Set from the tray; rules are bypassed">
         Override: {formatTargetLabel(overrideProfile, tunnels, proxy.profiles)}
@@ -297,6 +311,7 @@
         <button disabled={store.savingProxy} onclick={() => store.discardProxyDraft()}>Discard</button>
       {/if}
       <button
+        class:applied={changesApplied}
         disabled={!store.proxyDirty || store.savingProxy || !store.proxyDraftValid}
         title={store.proxyDirty && !store.proxyDraftValid
           ? "Fix the highlighted fields first"
@@ -305,7 +320,7 @@
             : undefined}
         onclick={() => store.saveProxy(restartOnSave)}
       >
-        {store.savingProxy ? "Saving…" : restartOnSave ? "Save & Restart" : "Save"}
+        {store.savingProxy ? "Saving…" : changesApplied ? "Saved" : restartOnSave ? "Save & Restart" : "Save"}
       </button>
       {#if saved}
         <button onclick={() => store.openLogsFor(saved.profile.id)}>Logs</button>
@@ -437,10 +452,16 @@
   .tab-list {
     flex-wrap: wrap;
   }
+  .applied:disabled {
+    color: var(--ok);
+    opacity: 1;
+  }
   .counter-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.75rem;
+    gap: 0.25rem 1.5rem;
     margin: 0 0 0.5rem;
+    padding-left: 0;
+    list-style: none;
   }
 </style>
