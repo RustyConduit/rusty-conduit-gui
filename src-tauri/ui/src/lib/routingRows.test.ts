@@ -11,6 +11,7 @@ import {
   formatTargetLabel,
   formatTimeRange,
   formatWeekdays,
+  hostOfTarget,
   isKnownProfileOption,
   isUrlConditionKind,
   normalizeIpOrCidr,
@@ -21,6 +22,8 @@ import {
   reorderedIndex,
   sameItems,
   ruleDetailText,
+  ruleLabelText,
+  withSiteRule,
   type SimpleConditionKind,
   type TunnelLike,
   type UpstreamProfileLike,
@@ -348,5 +351,54 @@ describe("routingRows profile option groups and target labels", () => {
 
     const switchedUrl = applySimpleCondition(bypassed, "url_wildcard", "*bank.example/api*");
     assert.equal(switchedUrl.bypass_mitm, undefined);
+  });
+});
+
+describe("rules for one site", () => {
+  test("withSiteRule puts the rule first, so an earlier rule cannot win over it", () => {
+    const rules = [baseRule({ host_wildcard: "*.example" }), baseRule({ match_all: true })];
+    const next = withSiteRule(rules, "News.Example", false, "corp");
+    assert.equal(next.added, true);
+    assert.deepEqual(next.rules, [baseRule({ host: "news.example", target: "corp" }), ...rules]);
+    assert.deepEqual(rules.length, 2);
+  });
+
+  test("withSiteRule covers a site and its subdomains with one wildcard, and an address by itself", () => {
+    assert.equal(withSiteRule([], "news.example", true, "direct").rules[0]?.host_wildcard, "*.news.example");
+    for (const address of ["192.0.2.10", "2001:db8::1"]) {
+      const [rule] = withSiteRule([], address, true, "direct").rules;
+      assert.equal(classifyRule(rule!), "cidr");
+      assert.equal(rule?.host_wildcard, undefined);
+    }
+  });
+
+  test("withSiteRule finds the same rule instead of adding it twice, but not a disabled one", () => {
+    const rules = [baseRule({ match_all: true }), baseRule({ host: "News.example", target: "corp" })];
+    assert.deepEqual(withSiteRule(rules, "news.example", false, "direct"), { rules, index: 1, added: false });
+    assert.equal(withSiteRule(rules, "news.example", true, "direct").added, true);
+    const off = [baseRule({ host: "news.example", disabled: true })];
+    assert.equal(withSiteRule(off, "news.example", false, "direct").added, true);
+    const address = withSiteRule([], "192.0.2.10", false, "direct").rules;
+    assert.equal(withSiteRule(address, "192.0.2.10", false, "direct").added, false);
+  });
+
+  test("hostOfTarget reads every form an access record uses", () => {
+    const cases: [string, string][] = [
+      ["news.example:443", "news.example"],
+      ["news.example", "news.example"],
+      ["http://news.example/a?b=c:1", "news.example"],
+      ["https://news.example:8443/", "news.example"],
+      ["[2001:db8::1]:443", "2001:db8::1"],
+      ["2001:db8::1", "2001:db8::1"],
+      ["192.0.2.10:80", "192.0.2.10"],
+    ];
+    for (const [target, host] of cases) assert.equal(hostOfTarget(target), host, target);
+  });
+
+  test("ruleLabelText reads a name, a position, or the default", () => {
+    assert.equal(ruleLabelText(null), "Default");
+    assert.equal(ruleLabelText("[routing] rule #3"), "Rule 3");
+    assert.equal(ruleLabelText("[routing.http] rule #1"), "Rule 1");
+    assert.equal(ruleLabelText("intranet"), "intranet");
   });
 });

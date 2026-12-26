@@ -8,7 +8,6 @@
 #![allow(clippy::result_large_err)]
 
 pub mod backoff;
-mod blocked_hosts;
 pub mod events;
 pub(crate) mod forward_dialer;
 pub mod hardening;
@@ -17,6 +16,7 @@ pub mod config;
 mod port_forward;
 mod reverse;
 pub mod proxy_manager;
+mod recent_hosts;
 pub(crate) mod supervisor;
 #[cfg(test)]
 mod test_ports;
@@ -26,10 +26,10 @@ pub mod tunnel_manager;
 pub mod wake;
 
 pub use backoff::{Backoff, STABLE_UPTIME};
-pub use blocked_hosts::{BlockedHost, BlockedHosts};
 pub use events::{EventBus, RuntimeEvent};
 pub use hardening::disable_core_dumps;
 pub use config::ManagerConfig;
+pub use recent_hosts::{BlockedHost, RoutedHost};
 pub use proxy_manager::{
     requires_restart, AccessRecordBuffer, ProxyError, ProxyEvent, ProxyManager, ProxySnapshot,
     ProxyState, ProxyTrafficSnapshot, RouteTestResult, RouteTestTarget, UpstreamProbeResult,

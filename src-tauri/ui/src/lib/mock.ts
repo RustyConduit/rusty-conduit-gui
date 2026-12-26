@@ -10,6 +10,7 @@ import type {
   BlockListGroup,
   BlockListView,
   BlockedHost,
+  RoutedHost,
   CliTomlFormat,
   ImportedProfileSummary,
   TomlExportResult,
@@ -447,6 +448,23 @@ const BLOCKED_HOSTS: BlockedHost[] = [
   { host: "telemetry.example.org", lists: ["hagezi-pro", "stevenblack"], count: 1, last_seen: Date.now() - 90_000_000 },
 ];
 const clearedHosts = new Set<string>();
+
+/** The running Proxy keeps routing these; the first one's count grows with every request for the list. */
+const ROUTED_HOSTS: RoutedHost[] = [
+  { host: "www.shop.example", rule: null, targets: ["direct"], count: 31, last_seen: Date.now() - 1_000 },
+  { host: "wiki.corp.example.com", rule: "intranet", targets: ["corp"], count: 7, last_seen: Date.now() - 4_000 },
+  { host: "static.a-rather-long-content-delivery-name.assets.example.net", rule: null, targets: ["direct"], count: 4, last_seen: Date.now() - 9_000 },
+  { host: "192.0.2.10", rule: "[routing] rule #2", targets: ["corp", "direct"], count: 1, last_seen: Date.now() - 70_000 },
+  { host: "news.example", rule: null, targets: ["direct"], count: 2, last_seen: Date.now() - 200_000 },
+];
+const clearedRoutes = new Set<string>();
+
+function routedHosts(id: string): RoutedHost[] {
+  if (findProxy({ id }).profile.id !== PROXY_A || clearedRoutes.has(id)) return [];
+  const [first, ...rest] = ROUTED_HOSTS;
+  if (first) Object.assign(first, { count: first.count + 1, last_seen: Date.now() });
+  return structuredClone(first ? [first, ...rest] : rest);
+}
 
 async function downloadLists(ids: string[]): Promise<void> {
   for (const id of ids) listCopies.set(id, { ...(listCopies.get(id) ?? NO_COPY), downloading: true, error: null });
@@ -1117,6 +1135,11 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       return findProxy({ id: args?.proxyId }) && !clearedHosts.has(String(args?.proxyId)) ? BLOCKED_HOSTS : [];
     case "clear_blocked_hosts":
       clearedHosts.add(findProxy({ id: args?.proxyId }).profile.id);
+      return null;
+    case "get_routed_hosts":
+      return routedHosts(String(args?.proxyId));
+    case "clear_routed_hosts":
+      clearedRoutes.add(findProxy({ id: args?.proxyId }).profile.id);
       return null;
     case "refresh_block_lists":
       return downloadLists([...listsInUse()]).then(mockBlockLists);

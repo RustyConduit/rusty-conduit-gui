@@ -395,7 +395,12 @@
       </div>
 
       <div class="tab-panel" role="tabpanel" id={panelId(ROUTING_TAB)} aria-labelledby={tabId(ROUTING_TAB)} hidden={activeTab !== ROUTING_TAB}>
-        <ProxyRoutingTab {quickAction} />
+        <ProxyRoutingTab
+          {quickAction}
+          savedId={saved?.profile.id ?? null}
+          visible={activeTab === ROUTING_TAB}
+          running={isRunning}
+        />
       </div>
       <div class="tab-panel" role="tabpanel" id={panelId(PROFILES_TAB)} aria-labelledby={tabId(PROFILES_TAB)} hidden={activeTab !== PROFILES_TAB}>
         <ProxyProfilesTab />

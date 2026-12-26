@@ -1,4 +1,4 @@
-//! Headless tests of Proxies that enforce shared blocklists: real requests through running
+//! Headless tests of Proxies that enforce shared blocklists and remember recent hosts: real requests through running
 //! Proxies on loopback. An upstream HTTP proxy answers every request itself, so the tested host
 //! names are never resolved.
 
@@ -106,6 +106,15 @@ impl Fixture {
         self.proxies.blocked_hosts(id).unwrap().into_iter().map(|entry| entry.host).collect()
     }
 
+    /// Host, matched rule, and targets of every routed host, newest first.
+    fn routed(&self, id: ProxyId) -> Vec<(String, Option<String>, String)> {
+        let hosts = self.proxies.routed_hosts(id).unwrap();
+        let view = |entry: conduit_runtime::RoutedHost| {
+            (entry.host, entry.detail.rule, entry.detail.targets.join(","))
+        };
+        hosts.into_iter().map(view).collect()
+    }
+
     async fn finish(self) {
         self.proxies.stop_all().await;
         let _ = std::fs::remove_dir_all(&self.app_data);
@@ -137,7 +146,7 @@ async fn a_listed_host_is_refused_only_where_the_list_is_used() {
     let blocked = f.proxies.blocked_hosts(with_list.id).unwrap();
     assert_eq!(blocked.len(), 1, "{blocked:?}");
     assert_eq!((blocked[0].host.as_str(), blocked[0].count), (LISTED, 1));
-    assert_eq!(blocked[0].lists, [LIST]);
+    assert_eq!(blocked[0].detail.lists, [LIST]);
     assert!(f.blocked(without.id).is_empty());
 
     f.proxies.clear_blocked_hosts(with_list.id).unwrap();
@@ -219,5 +228,46 @@ async fn the_route_tester_names_the_list_and_records_nothing() {
     // The static testers have no table.
     let result = ProxyManager::test_route(&proxy, LISTED, RouteInbound::Http).unwrap();
     assert!(!result.blocked_by_filter);
+    f.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routed_hosts_show_where_each_host_went() {
+    let f = Fixture::new().await;
+    f.fill("ads.example\n");
+    let (mut proxy, addr) = f.start(&[LIST], GlobalFilterConfig::Off).await;
+    let default = |host: &str| (host.to_string(), None, UPSTREAM.to_string());
+
+    // A refused host was not routed.
+    assert_blocked(addr, LISTED).await;
+    assert_served(addr, UNLISTED).await;
+    assert_served(addr, "NEWS.example.").await;
+    assert_eq!(f.routed(proxy.id), [default(UNLISTED)]);
+    assert_eq!(f.proxies.routed_hosts(proxy.id).unwrap()[0].count, 2);
+
+    // A new rule shows on the next request, without a restart.
+    let rule = r#"{ "name": "shop", "host_wildcard": "*.shop.example", "target": "block" }"#;
+    proxy.routing.rules = vec![serde_json::from_str(rule).unwrap()];
+    f.proxies.upsert_proxy(proxy.clone()).await.unwrap();
+    let (status, _) = http_get(addr, "www.shop.example", 80).await;
+    assert!(status.contains(" 403 "), "{status}");
+    let shop = ("www.shop.example".to_string(), Some("shop".to_string()), "block".to_string());
+    assert_eq!(f.routed(proxy.id), [shop, default(UNLISTED)]);
+
+    f.proxies.clear_routed_hosts(proxy.id).unwrap();
+    assert!(f.routed(proxy.id).is_empty());
+
+    // The host is listed while its connection is still open.
+    let mut open = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!("CONNECT {UNLISTED}:443 HTTP/1.1\r\nHost: {UNLISTED}:443\r\n\r\n");
+    tokio::io::AsyncWriteExt::write_all(&mut open, request.as_bytes()).await.unwrap();
+    for _ in 0..200 {
+        if !f.routed(proxy.id).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(f.routed(proxy.id), [default(UNLISTED)]);
+    drop(open);
     f.finish().await;
 }

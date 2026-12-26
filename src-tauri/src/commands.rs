@@ -12,7 +12,9 @@ use conduit_core::{
     RouteInbound, SecretRef, Tunnel, TunnelId, UpstreamProfile, VaultCaMeta, VaultKeyMeta,
 };
 use conduit_openssh::OpenSshBinaryInfo;
-use conduit_runtime::{BlockedHost, LogLine, ProxySnapshot, RouteTestResult, UpstreamProbeResult};
+use conduit_runtime::{
+    BlockedHost, LogLine, ProxySnapshot, RouteTestResult, RoutedHost, UpstreamProbeResult,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
@@ -317,6 +319,16 @@ pub async fn get_blocked_hosts(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<Vec<B
 #[tauri::command]
 pub async fn clear_blocked_hosts(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<()> {
     blocking(&c, move |c| c.clear_blocked_hosts(proxy_id)).await
+}
+
+#[tauri::command]
+pub async fn get_routed_hosts(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<Vec<RoutedHost>> {
+    blocking(&c, move |c| c.get_routed_hosts(proxy_id)).await
+}
+
+#[tauri::command]
+pub async fn clear_routed_hosts(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<()> {
+    blocking(&c, move |c| c.clear_routed_hosts(proxy_id)).await
 }
 
 // Proxies.
@@ -788,6 +800,8 @@ macro_rules! ipc_handler {
             $crate::commands::refresh_block_lists,
             $crate::commands::get_blocked_hosts,
             $crate::commands::clear_blocked_hosts,
+            $crate::commands::get_routed_hosts,
+            $crate::commands::clear_routed_hosts,
             $crate::commands::check_openssh_binary,
             $crate::commands::export_config,
             $crate::commands::import_config,
@@ -846,6 +860,7 @@ mod tests {
         "list_host_key_pins",
         "reset_host_key", "import_known_host", "check_port_conflicts", "test_filter_rules",
         "list_block_lists", "refresh_block_lists", "get_blocked_hosts", "clear_blocked_hosts",
+        "get_routed_hosts", "clear_routed_hosts",
         "check_openssh_binary", "export_config", "import_config",
         "get_autostart", "set_autostart", "shell_ready", "resolve_close",
     ];
@@ -1265,6 +1280,17 @@ mod tests {
         assert_eq!((&blocked[0]["host"], &blocked[0]["lists"]), (&json!(LISTED_HOST), &json!(["hagezi-light"])));
         ipc.ok("clear_blocked_hosts", json!({ "proxyId": proxy_id }));
         assert_eq!(ipc.ok("get_blocked_hosts", json!({ "proxyId": proxy_id })), json!([]));
+        // A refused host is not a routed one. Nothing listens on port 1, but the route is chosen first.
+        assert_eq!(ipc.ok("get_routed_hosts", json!({ "proxyId": proxy_id })), json!([]));
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = "GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n";
+        std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+        std::io::Read::read_exact(&mut stream, &mut status).unwrap();
+        let routed = ipc.ok("get_routed_hosts", json!({ "proxyId": proxy_id }));
+        assert_eq!((&routed[0]["host"], &routed[0]["rule"]), (&json!("127.0.0.1"), &json!(null)));
+        assert_eq!((&routed[0]["targets"], &routed[0]["count"]), (&json!(["direct"]), &json!(1)));
+        ipc.ok("clear_routed_hosts", json!({ "proxyId": proxy_id }));
+        assert_eq!(ipc.ok("get_routed_hosts", json!({ "proxyId": proxy_id })), json!([]));
         ipc.ok("delete_proxy", json!({ "id": proxy_id }));
         assert_eq!(ipc.err("get_blocked_hosts", json!({ "proxyId": proxy_id }))["code"], "proxy");
 

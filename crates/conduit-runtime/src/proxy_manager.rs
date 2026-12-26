@@ -50,7 +50,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::blocked_hosts::{BlockedHost, BlockedHosts};
+use crate::recent_hosts::{
+    BlockedBy, BlockedHost, BlockedHosts, ObservedRouting, RoutedHost, RoutedHosts,
+};
 use crate::forward_dialer::format_forward_upstream;
 use crate::logs::{redact, LogRingBuffer};
 use crate::config::ManagerConfig;
@@ -455,6 +457,7 @@ struct ProxySlot {
     logs: LogRingBuffer,
     records: AccessRecordBuffer,
     blocked: BlockedHosts,
+    routed: RoutedHosts,
     live: Mutex<Option<Live>>,
     /// Serializes start, stop, reload, and override, so a Proxy never has two servers.
     lifecycle: tokio::sync::Mutex<Option<ServerHandles>>,
@@ -515,7 +518,10 @@ impl Inner {
         let policy = proxy_blocklist_policy(proxy, &self.blocklists).map_err(invalid)?;
         input.blocklists = match (policy, blocked.cloned()) {
             (Some(policy), Some(blocked)) => Some(
-                policy.with_observer(Arc::new(move |host, lists| blocked.record(host, lists))),
+                policy.with_observer(Arc::new(move |host, lists| {
+                    let lists = lists.iter().map(|list| list.to_string()).collect();
+                    blocked.record(host, BlockedBy { lists });
+                })),
             ),
             (policy, _) => policy,
         };
@@ -763,6 +769,7 @@ impl ProxyManager {
                         logs: LogRingBuffer::new(self.inner.config.log_capacity),
                         records: AccessRecordBuffer::new(self.inner.config.log_capacity),
                         blocked: BlockedHosts::new(),
+                        routed: RoutedHosts::new(),
                         live: Mutex::new(None),
                         lifecycle: tokio::sync::Mutex::new(None),
                         watcher: Mutex::new(None),
@@ -1007,8 +1014,8 @@ impl ProxyManager {
 
         let routing = state.shared();
         let saved = routing.load_full();
-        let mut handlers = EngineHandlers::from_routing(
-            Arc::clone(&routing),
+        let mut handlers = EngineHandlers::from_resolver(
+            Arc::new(ObservedRouting::new(Arc::clone(&routing), slot.routed.clone())),
             access.clone().with_direction(ProxyDirection::Forward),
             logger.clone(),
         );
@@ -1534,6 +1541,16 @@ impl ProxyManager {
 
     pub fn clear_blocked_hosts(&self, id: ProxyId) -> Result<(), ProxyError> {
         self.slot(id)?.blocked.clear();
+        Ok(())
+    }
+
+    /// The hosts this Proxy routed recently, newest first. In memory only.
+    pub fn routed_hosts(&self, id: ProxyId) -> Result<Vec<RoutedHost>, ProxyError> {
+        Ok(self.slot(id)?.routed.list())
+    }
+
+    pub fn clear_routed_hosts(&self, id: ProxyId) -> Result<(), ProxyError> {
+        self.slot(id)?.routed.clear();
         Ok(())
     }
 

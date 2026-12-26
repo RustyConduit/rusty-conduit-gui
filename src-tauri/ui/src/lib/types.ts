@@ -445,14 +445,26 @@ export interface BlockListView {
   error: string | null;
 }
 
-/** A host that a Proxy's blocklists refused. */
-export interface BlockedHost {
+/** A host that a Proxy handled since the app started. */
+export interface RecentHost {
   host: string;
-  /** Ids of the lists that blocked it last time. */
-  lists: string[];
   count: number;
   /** Unix time in milliseconds. */
   last_seen: number;
+}
+
+/** A host that a Proxy's blocklists refused. */
+export interface BlockedHost extends RecentHost {
+  /** Ids of the lists that blocked it last time. */
+  lists: string[];
+}
+
+/** A host that a Proxy routed. */
+export interface RoutedHost extends RecentHost {
+  /** The rule that matched last time, by name or as `[routing] rule #N`; `null` = the default. */
+  rule: string | null;
+  /** The chosen targets in failover order. */
+  targets: string[];
 }
 
 /** The result of checking a configured `ssh` program. */

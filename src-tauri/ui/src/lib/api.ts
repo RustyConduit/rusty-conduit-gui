@@ -220,6 +220,8 @@ export const api = {
   /** Hosts a Proxy's lists blocked since the app started, newest first. */
   getBlockedHosts: (proxyId: ProxyId) => call("get_blocked_hosts", { proxyId }),
   clearBlockedHosts: (proxyId: ProxyId) => call("clear_blocked_hosts", { proxyId }),
+  getRoutedHosts: (proxyId: ProxyId) => call("get_routed_hosts", { proxyId }),
+  clearRoutedHosts: (proxyId: ProxyId) => call("clear_routed_hosts", { proxyId }),
 
   checkOpensshBinary: (sshBin?: string) =>
     call("check_openssh_binary", { sshBin: sshBin ?? null }),

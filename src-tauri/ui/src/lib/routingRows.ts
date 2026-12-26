@@ -174,6 +174,44 @@ export function classifyRule(rule: RoutingRule): ConditionKind {
   return kind;
 }
 
+/** The host of an access record's target: `host`, `host:port`, `[v6]:port`, or a URL. */
+export function hostOfTarget(target: string): string {
+  const authority = target.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/, "");
+  const v6 = /^\[(.*)\]/.exec(authority);
+  if (v6) return v6[1]!;
+  // More than one colon without brackets is a bare IPv6 address.
+  return authority.split(":").length > 2 ? authority : authority.replace(/:\d+$/, "");
+}
+
+/**
+ * Puts a rule for one site first, so that no other rule can win over it. A site that has this
+ * very rule already gets no second one.
+ */
+export function withSiteRule(
+  rules: readonly RoutingRule[],
+  host: string,
+  includeSubdomains: boolean,
+  target: RouteTarget,
+): { rules: RoutingRule[]; index: number; added: boolean } {
+  const name = host.toLowerCase();
+  const kind = isIpAddress(name) ? "cidr" : includeSubdomains ? "host_wildcard" : "host";
+  // `*.example.com` matches example.com itself too.
+  const value = kind === "host_wildcard" ? `*.${name}` : name;
+  const rule = applySimpleCondition({ match_all: false, disabled: false, target }, kind, value);
+  const wanted = ruleDetailText(rule, kind);
+  const index = rules.findIndex(
+    (r) => !r.disabled && classifyRule(r) === kind && ruleDetailText(r, kind).toLowerCase() === wanted,
+  );
+  return index >= 0 ? { rules: [...rules], index, added: false } : { rules: [rule, ...rules], index: 0, added: true };
+}
+
+/** How a routed host's rule reads: its name, its number, or the default. */
+export function ruleLabelText(label: string | null): string {
+  if (label === null) return "Default";
+  const position = /^\[routing(?:\.\w+)?\] rule #(\d+)$/.exec(label);
+  return position ? `Rule ${position[1]}` : label;
+}
+
 /** Extracts the inline display text for a simple condition. */
 export function ruleDetailText(rule: RoutingRule, kind: ConditionKind): string {
   switch (kind) {

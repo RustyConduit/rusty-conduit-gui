@@ -143,25 +143,33 @@
     formatTargetLabel,
     formatTimeRange,
     formatWeekdays,
+    hostOfTarget,
     isKnownProfileOption,
     isUrlConditionKind,
     parseTimeRange,
     parseWeekdays,
     reorderList,
     ruleDetailText,
+    withSiteRule,
     type ConditionKind,
     type SimpleConditionKind,
     type WeekdayKey,
   } from "../routingRows";
   import { store, type ProxyQuickAction } from "../stores.svelte";
-  import type { Proxy, RouteInbound, RoutingTable } from "../types";
+  import type { Proxy, ProxyId, RouteInbound, RoutingTable } from "../types";
+  import RoutedSites from "./RoutedSites.svelte";
 
   interface Props {
     /** A Log drawer quick action to run once when it arrives. */
     quickAction: ProxyQuickAction | null;
+    /** `null` while the Proxy was never saved. */
+    savedId: ProxyId | null;
+    /** The Routing tab is the open one. */
+    visible: boolean;
+    running: boolean;
   }
 
-  let { quickAction }: Props = $props();
+  let { quickAction, savedId, visible, running }: Props = $props();
 
   // Hidden until the Advanced routing & HTTP/SOCKS split UX is reworked (see docs/TODO.md).
   const SHOW_ADVANCED_ROUTING = false;
@@ -271,6 +279,24 @@
       target: defaultSingleTarget,
     };
     setRules([...rules, nextRule]);
+  }
+
+  /** Adds a rule for one site above all others and moves to its profile, the one thing left to pick. */
+  function addSiteRule(host: string, includeSubdomains: boolean): boolean {
+    tableKey = "unified";
+    const next = withSiteRule(routing.rules, host, includeSubdomains, defaultSingleTarget);
+    if (next.added) {
+      const shifted = Object.entries(kindOverrides).map(([k, v]) => [Number(k) + 1, v] as const);
+      kindOverrides = Object.fromEntries(shifted);
+      setRules(next.rules);
+    }
+    void tick().then(() => {
+      const row = tableBody?.querySelector<HTMLElement>(`tr[data-rule-index="${next.index}"]`);
+      row?.scrollIntoView({ block: "center" });
+      row?.querySelector<HTMLElement>(".col-profile select, .col-profile button")?.focus({ preventScroll: true });
+    });
+    announcement = next.added ? `Added a rule for ${host}. Pick its profile.` : `${host} has a rule already.`;
+    return next.added;
   }
 
   function toggleRule(index: number, enabled: boolean) {
@@ -502,15 +528,7 @@
         void runTest();
       });
     } else {
-      tableKey = "unified";
-      const hostName = action.host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
-      openRule(null, {
-        name: hostName,
-        host: hostName,
-        match_all: false,
-        disabled: false,
-        target: defaultSingleTarget,
-      });
+      addSiteRule(hostOfTarget(action.host), false);
     }
   });
 </script>
@@ -1074,6 +1092,10 @@
       </div>
     </form>
   </aside>
+{/if}
+
+{#if savedId}
+  <RoutedSites proxyId={savedId} profiles={proxy.profiles} {visible} {running} onAddRule={addSiteRule} />
 {/if}
 
 <section class="card" aria-labelledby={`${uid}-tester`}>

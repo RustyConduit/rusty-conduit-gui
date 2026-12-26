@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use conduit_blocklists::{BlockListStatus, BlocklistStore};
 use conduit_core::{BlockListGroup, ProxyId, BLOCK_LISTS};
-use conduit_runtime::BlockedHost;
+use conduit_runtime::{BlockedHost, RoutedHost};
 use serde::Serialize;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -131,6 +131,15 @@ impl AppController {
 
     pub fn clear_blocked_hosts(&self, id: ProxyId) -> Result<(), AppError> {
         Ok(self.proxies().clear_blocked_hosts(id)?)
+    }
+
+    /// Hosts a Proxy routed recently, newest first. They are kept in memory only.
+    pub fn get_routed_hosts(&self, id: ProxyId) -> Result<Vec<RoutedHost>, AppError> {
+        Ok(self.proxies().routed_hosts(id)?)
+    }
+
+    pub fn clear_routed_hosts(&self, id: ProxyId) -> Result<(), AppError> {
+        Ok(self.proxies().clear_routed_hosts(id)?)
     }
 }
 
