@@ -234,7 +234,7 @@ pub fn generate_dek() -> Dek {
 /// Derive a 32-byte master key from `password`, `params`, and `salt` using Argon2id.
 ///
 /// The derived key is wrapped in [`Zeroizing`] so it is zeroized when it goes out of scope.
-/// Argon2's working memory is a [`WorkMemory`], so it is wiped and handed back to the OS as soon
+/// Argon2's working memory is a `WorkMemory`, so it is wiped and handed back to the OS as soon
 /// as the key is derived.
 pub fn derive_master_key(
     password: &[u8],

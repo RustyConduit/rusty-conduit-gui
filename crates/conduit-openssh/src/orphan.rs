@@ -13,7 +13,7 @@ use std::process::Command;
 
 /// Arranges for the spawned child to be stopped when its parent goes away: on Linux, `SIGTERM`
 /// when this thread exits; on macOS, `SIGTERM` and then `SIGKILL` from a watchdog when this
-/// process exits. Windows guards the child after spawning it, with [`JobGuard`].
+/// process exits. Windows guards the child after spawning it, with `JobGuard`.
 pub fn guard_command(command: &mut Command) {
     #[cfg(target_os = "linux")]
     {

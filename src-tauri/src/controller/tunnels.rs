@@ -297,7 +297,7 @@ impl AppController {
         Ok(())
     }
 
-    /// Saves a copy of a Tunnel, named "<name> (copy)" and not started with the app.
+    /// Saves a copy of a Tunnel, named `<name> (copy)` and not started with the app.
     ///
     /// Hops get new ids, because a hop id keys its host-key pin, and each trusted pin is copied
     /// to the new hop so the copy connects without asking again.

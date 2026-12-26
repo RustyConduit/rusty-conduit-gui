@@ -96,6 +96,7 @@ Run the same checks as CI:
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 (cd src-tauri/ui && npm run check && npm test && npm run build)
 python3 scripts/check-pure-rust-crypto.py
 python3 scripts/validate-release-config.py

@@ -258,6 +258,7 @@ When the user requests a durable behavior change, record it here or in the relev
 Run the same gates as CI (`.github/workflows/ci.yml`) from the repo root before any commit:
 
 - `cargo clippy --workspace --all-targets -- -D warnings`
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` (CI runs it on Linux)
 - `cargo test --workspace`
 - `cargo test -p rusty-conduit-gui --test secret_leak_scan`
 - `python3 scripts/check-pure-rust-crypto.py`

@@ -65,7 +65,7 @@ impl From<KeyError> for VaultError {
     }
 }
 
-/// Friendly, human-readable name for an SSH key algorithm (stored in [`conduit_core::VaultKeyMeta`]).
+/// Friendly, human-readable name for an SSH key algorithm (stored in `conduit_core::VaultKeyMeta`).
 pub fn algorithm_name(algo: &Algorithm) -> String {
     match algo {
         Algorithm::Ed25519 => "Ed25519".to_string(),
@@ -81,7 +81,7 @@ pub fn algorithm_name(algo: &Algorithm) -> String {
 }
 
 /// Metadata extracted from a private key, mirroring the key-related fields of
-/// [`conduit_core::VaultKeyMeta`].
+/// `conduit_core::VaultKeyMeta`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyInfo {
     /// Friendly algorithm name (e.g. `Ed25519`, `ECDSA-P256`).

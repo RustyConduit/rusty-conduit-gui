@@ -1,6 +1,6 @@
 //! Builds the minimal environment for `ssh` and worker child processes.
 //!
-//! Children start from an empty environment. Only the names in [`ALLOWED`] are copied, so
+//! Children start from an empty environment. Only the names in `ALLOWED` are copied, so
 //! `SSH_AUTH_SOCK`, `WEBKIT_*`, `__NV_*`, and the desktop `DISPLAY` never reach them.
 
 use std::ffi::{OsStr, OsString};

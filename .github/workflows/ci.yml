@@ -123,6 +123,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Code docs have no broken links
+        if: runner.os == 'Linux'
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
       - name: Tests (unit, multi-hop loopback E2E, conduit-openssh)
         run: cargo test --workspace
 

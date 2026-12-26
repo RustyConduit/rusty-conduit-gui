@@ -23,7 +23,7 @@ pub struct BlockListInfo {
     pub title: &'static str,
     pub description: &'static str,
     pub group: BlockListGroup,
-    /// Path under https://raw.githubusercontent.com/
+    /// Path under <https://raw.githubusercontent.com/>
     pub path: &'static str,
     pub homepage: &'static str,
 }

@@ -22,6 +22,7 @@ LINUX_CONTAINER = "ubuntu:22.04"
 FRONTEND_COMMANDS = ("npm ci", "npm run check", "npm test", "npm run build")
 CI_COMMANDS = (
     "cargo clippy --workspace --all-targets -- -D warnings",
+    'RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps',
     "cargo test --workspace",
     "--test secret_leak_scan",
     "scripts/check-pure-rust-crypto.py",

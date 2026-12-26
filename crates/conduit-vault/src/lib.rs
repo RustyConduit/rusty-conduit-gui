@@ -2,7 +2,7 @@
 //!
 //! All passwords, private-key passphrases, and MITM CA passphrases live exclusively in
 //! `vault.bin` and are referenced from `conduit-core` profiles by opaque UUIDs
-//! ([`conduit_core::SecretRef`] / [`conduit_core::KeyId`]). The vault wraps every secret with a
+//! (`conduit_core::SecretRef` / `conduit_core::KeyId`). The vault wraps every secret with a
 //! random 256-bit DEK, wraps that DEK with either an OS keyring or a master key derived from a
 //! password with Argon2id, and encrypts each record with XChaCha20-Poly1305. No plaintext secret
 //! ever touches disk, and decrypted material is returned zeroized on drop.

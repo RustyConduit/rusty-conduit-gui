@@ -3,7 +3,7 @@
 //!
 //! Saving a running Proxy reloads its routing at once; changes only a restart applies set
 //! `restart_required` on its snapshot. Upstream passwords live in the vault and are referenced
-//! by [`SecretRef`], never inlined.
+//! by `SecretRef`, never inlined.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -239,7 +239,7 @@ impl AppController {
         .await
     }
 
-    /// Saves a copy of a Proxy, named "<name> (copy)" and not started with the app. Vaulted
+    /// Saves a copy of a Proxy, named `<name> (copy)` and not started with the app. Vaulted
     /// passwords and the MITM CA are shared by reference.
     pub async fn duplicate_proxy(&self, id: ProxyId) -> Result<ProxySaveResult, AppError> {
         let mut copy = self.proxy_profile(id)?;
