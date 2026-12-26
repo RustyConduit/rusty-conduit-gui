@@ -167,7 +167,7 @@ Automated checks confirm that the installers exist, contain both binaries, and (
 - [ ] Forward and reverse proxies pass traffic.
 - [ ] The Manage Window shows both **Proxies** and **Tunnels**. A Proxy can be created, started, and stopped from each.
 - [ ] Each Proxy mode routes traffic: **Direct**, **Forward** (through an upstream profile or a Tunnel), **Auto Switch** (rules and the Route Tester agree), and **External TOML** (edits to the linked file are picked up).
-- [ ] Saving a routing change on a running Proxy applies it without dropping open connections.
+- [ ] Saving a change on a running Proxy (**Save & Restart**) restarts it with the change in use. A blocklist update, or an edit to a linked TOML file, applies without dropping open connections.
 - [ ] An AirSwitch / ZeroOmega `.bak` file imports through the wizard.
 - [ ] A `config.toml` from each CLI (`rusty-conduit`, `rusty-conduit-ssh`, `rusty-conduit-switch`) imports, and export writes one back with no plaintext secrets.
 - [ ] A new backup uses format v2 and restores. A v1 backup from v0.1.0 imports and migrates.
