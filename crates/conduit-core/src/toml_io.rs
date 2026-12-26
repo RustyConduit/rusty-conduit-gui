@@ -258,6 +258,8 @@ struct SshSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     config: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jump: Option<String>,
@@ -275,6 +277,9 @@ struct SshSection {
     startup_timeout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     extra_args: Option<Vec<String>>,
+    /// Jump host (as in `jump`) to password file. A table, so it stays last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jump_password_files: Option<BTreeMap<String, PathBuf>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -904,6 +909,12 @@ pub fn import_rusty_conduit_ssh_toml(
             identity.display()
         ));
     }
+    if let Some(file) = &ssh.password_file {
+        notes.push(format!(
+            "Password file {}: add the password it holds to the hop's authentication",
+            file.display()
+        ));
+    }
     if let Some(config) = &ssh.config {
         notes.push(format!(
             "ssh config file {} is not read: copy any settings it holds into the Tunnel",
@@ -913,6 +924,13 @@ pub fn import_rusty_conduit_ssh_toml(
     if let Some(jump) = ssh.jump.as_deref().filter(|j| !j.trim().is_empty()) {
         notes.push(format!(
             "Jump hosts {jump:?}: add each as a hop before the target in the jump chain"
+        ));
+    }
+    for (host, file) in ssh.jump_password_files.iter().flatten() {
+        notes.push(format!(
+            "Password file {} for jump host {host}: add the password it holds to that hop's \
+             authentication",
+            file.display()
         ));
     }
     let hop_name = if host.is_empty() { target.to_string() } else { host.clone() };
@@ -1113,7 +1131,7 @@ pub fn export_rusty_conduit_ssh_toml(
             target.host.host
         ));
     }
-    for hop in &tunnel.hops {
+    for (i, hop) in tunnel.hops.iter().enumerate() {
         for auth in &hop.host.auth {
             let what = match auth {
                 AuthMethod::Key { key } => format!(
@@ -1121,7 +1139,17 @@ pub fn export_rusty_conduit_ssh_toml(
                     key.as_uuid()
                 ),
                 AuthMethod::Password { .. } => {
-                    "uses a Vault password: ssh will ask for it, or use a key instead".to_string()
+                    let label = hop_label(&hop.host);
+                    let option = if i < jumps.len() {
+                        format!("--ssh-jump-password-file {label}=<path>")
+                    } else {
+                        "--ssh-password-file <path>".to_string()
+                    };
+                    notes.push(format!(
+                        "Host {label} uses a Vault password: ssh will ask for it in a terminal. \
+                         To log in unattended, save it to a file and pass `{option}`"
+                    ));
+                    continue;
                 }
                 AuthMethod::KeyboardInteractive { .. } => {
                     "uses keyboard-interactive login: ssh will prompt for it".to_string()
@@ -2101,6 +2129,27 @@ inherit = true
         assert!(matches!(bad_ip, Err(TomlImportError::Invalid { .. })));
     }
 
+    #[test]
+    fn toml_io_ssh_password_files_become_import_notes() {
+        let toml = "[ssh]\ntarget = \"alice@target.test\"\njump = \"bob@jump.test\"\n\
+                    password_file = \"/pw/target\"\n\
+                    [ssh.jump_password_files]\n\"bob@jump.test\" = \"/pw/jump\"\n";
+        let out = import_rusty_conduit_ssh_toml(toml, "t").unwrap();
+        assert!(out.tunnel.hops[0].host.auth.is_empty());
+        let notes = out.notes.join("\n");
+        assert!(notes.contains("Password file /pw/target: "), "{notes}");
+        assert!(notes.contains("Password file /pw/jump for jump host bob@jump.test: "), "{notes}");
+    }
+
+    #[test]
+    fn toml_io_ssh_export_names_the_password_option_of_a_jump_host() {
+        let (mut tunnel, proxy) = ssh_pair();
+        tunnel.hops[0].host.auth = vec![AuthMethod::Password { secret: SecretRef::new() }];
+        let out = export_rusty_conduit_ssh_toml(&proxy, std::slice::from_ref(&tunnel)).unwrap();
+        let option = "`--ssh-jump-password-file carol@jump.example:22=<path>`";
+        assert!(out.notes.iter().any(|n| n.contains(option)), "{:?}", out.notes);
+    }
+
     fn ssh_pair() -> (Tunnel, Proxy) {
         let target = HopEntry {
             hop_id: "t".into(),
@@ -2186,6 +2235,8 @@ inherit = true
         assert!(notes.contains("ProxyJump carol@jump.example:22"), "{notes}");
         assert!(notes.contains("IdentityFile"));
         assert!(notes.contains("Vault password"));
+        assert!(notes.contains("`--ssh-password-file <path>`"), "{notes}");
+        assert!(!notes.contains("--ssh-jump-password-file"), "the jump host has no password");
         assert!(notes.contains("LocalForward 127.0.0.1:15432 db.internal:5432"));
         assert_eq!(detect_cli_toml_format(&out.toml), CliTomlFormat::RustyConduitSsh);
 
