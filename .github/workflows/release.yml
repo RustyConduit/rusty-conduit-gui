@@ -152,8 +152,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
-          cache: npm
-          cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -207,7 +205,7 @@ jobs:
           $config = @{ bundle = @{ windows = @{
             certificateThumbprint = $cert.Thumbprint
             digestAlgorithm = 'sha256'
-            timestampUrl = 'http://timestamp.digicert.com'
+            timestampUrl = 'https://timestamp.sectigo.com'
           } } } | ConvertTo-Json -Depth 4 -Compress
           $path = Join-Path $env:RUNNER_TEMP 'windows-signing.conf.json'
           Set-Content -Path $path -Value $config -Encoding utf8NoBOM

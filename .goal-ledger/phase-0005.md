@@ -1,6 +1,6 @@
 # phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 
-- Status: ongoing
+- Status: done
 - Owner: executor
 - Depends on: phase-0004
 - Goal: Pin every external GitHub Action in `ci.yml` and `release.yml` to its verified 40-char commit SHA, remove build/npm caching from the `release.yml` `package` job, and switch the Windows Authenticode `timestampUrl` to a verified HTTPS RFC 3161 TSA (`https://timestamp.sectigo.com`).
@@ -25,8 +25,8 @@
 
 ## Sub-tasks
 1. [done] In `.github/workflows/ci.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-node`, `actions/setup-python`, `Swatinem/rust-cache`) without altering any job names, triggers, matrix, or commands — done when: zero unpinned external `uses:` lines remain in `.github/workflows/ci.yml`.
-2. [ongoing] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step and `cache: npm`/`cache-dependency-path` from `setup-node` in the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.sectigo.com'` — done when: zero unpinned external `uses:` lines remain, neither `rust-cache` nor `cache: npm` appears in `release.yml`, and `timestampUrl` is `'https://timestamp.sectigo.com'`.
-3. [todo] Verify both workflow files parse cleanly with `ruby -ryaml`, check that every external `uses:` matches `@[0-9a-f]{40}`, confirm every job/command invariant checked by `scripts/validate-release-config.py` still holds, and run `python3 scripts/validate-release-config.py` if PyYAML is available (otherwise run its non-PyYAML checks directly via python3 and note PyYAML absence in `## Evidence`) — done when: the `## Verify` command exits 0.
+2. [done] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step and `cache: npm`/`cache-dependency-path` from `setup-node` in the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.sectigo.com'` — done when: zero unpinned external `uses:` lines remain, neither `rust-cache` nor `cache: npm` appears in `release.yml`, and `timestampUrl` is `'https://timestamp.sectigo.com'`.
+3. [done] Verify both workflow files parse cleanly with `ruby -ryaml`, check that every external `uses:` matches `@[0-9a-f]{40}`, confirm every job/command invariant checked by `scripts/validate-release-config.py` still holds, and run `python3 scripts/validate-release-config.py` if PyYAML is available (otherwise run its non-PyYAML checks directly via python3 and note PyYAML absence in `## Evidence`) — done when: the `## Verify` command exits 0.
 
 ## Verify
 ```sh
@@ -60,6 +60,9 @@ puts "GUI_WORKFLOWS_OK"
 - sub-task 2 (partial): pinned all 7 remaining external `uses:` lines in release.yml and deleted the `Cache Rust builds` step; left `timestampUrl` on http because the HTTPS endpoint does not accept connections
 - escalated: timestampUrl decision needed; sub-task 3 not started as such, but its checks were run on the partial work (see Evidence)
 - planner resolved escalation: switch timestampUrl to verified HTTPS RFC 3161 endpoint https://timestamp.sectigo.com and also remove `cache: npm` from `release.yml`'s `package` job; returned phase-0005 and sub-task 2 to todo
+- resumed after the planner's decision
+- sub-task 2: removed `cache: npm` and `cache-dependency-path` from `setup-node` in release.yml and set `timestampUrl` to `https://timestamp.sectigo.com`; pins and rust-cache removal were already committed in 0a38733
+- sub-task 3: ran the Verify block, the grep checks, and validate-release-config.py with and without PyYAML
 
 ## Evidence
 - (append-only: command → observed result)
@@ -73,3 +76,10 @@ puts "GUI_WORKFLOWS_OK"
 - `python3 scripts/validate-release-config.py` (system Python, no PyYAML) → exit 1, only error: `PyYAML is required to validate workflows`
 - same script in a throwaway venv outside the repo with PyYAML installed → `RELEASE_CONFIG_OK`, exit 0
 - `## Verify` block → exit 1: `http timestampUrl still in release.yml` (expected while the decision is open)
+- sub-task 2: grep release.yml → no unpinned external `uses:`, no `rust-cache`, no `cache: npm`, no `digicert`; line 208 is `timestampUrl = 'https://timestamp.sectigo.com'`
+- RFC 3161 SHA-256 query to `https://timestamp.sectigo.com` → 200, TLS verified, `Status: Granted.`, Sectigo Public Time Stamping Signer R37
+- Tauri CLI 2.13.1 `tauri-bundler/src/bundle/windows/sign.rs:174-180` → without `tsp: true` (not set in this repo) it runs `signtool /t` (legacy Authenticode), not `/tr` (RFC 3161); a legacy Authenticode request to `https://timestamp.sectigo.com` → 200 with a PKCS#7 reply. `signtool` itself was not run (needs Windows)
+- setup-node@8fccf15 `src/main.ts:81-90,149-157` → auto-caches npm only if `$GITHUB_WORKSPACE/package.json` names npm; this repo has no such file, so `package` restores no npm cache
+- sub-task 3: `python3 scripts/validate-release-config.py` (system Python, no PyYAML) → exit 1, only error: `PyYAML is required to validate workflows`
+- same script in a throwaway venv outside the repo with PyYAML → `RELEASE_CONFIG_OK`, exit 0
+- `## Verify` block → `GUI_WORKFLOWS_OK`, exit 0

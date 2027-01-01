@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, affected `DOX.md` docs and `src-tauri/ui/dist` are up to date, and the full workspace verification suite exits 0 without touching formatting outside changed hunks.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0004
+- Last completed phase: phase-0005
 
 ## Execution
 - Execution mode: delegated
@@ -28,14 +28,14 @@
 - [done] phase-0002 — Harden OpenSSH askpass, binary probe env_clear, and SOCKS ready grace (F-20, F-24, F-18, F-30)
 - [done] phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 - [done] phase-0004 — Harden vault and SSH zeroization, save-before-keyring, temp cleanup, and Windows file ACLs (F-30)
-- [ongoing] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
+- [done] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0005 executing
-- Next role: executor
-- Next action: finish phase-0005
-- Last verified evidence: planner verified https://timestamp.sectigo.com returns Status: Granted. for RFC 3161 SHA-256 query over HTTPS
+- Current position: phase-0005 done
+- Next role: planner
+- Next action: review phase-0005 and continue
+- Last verified evidence: phase-0005 Verify block exit 0 (GUI_WORKFLOWS_OK); validate-release-config.py with PyYAML: RELEASE_CONFIG_OK
 - Blockers: none
 
 ## Review
@@ -58,3 +58,4 @@
 - planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
 - phase-0005 escalated: https://timestamp.digicert.com does not accept connections; pins and cache removal are done
 - planner resolved phase-0005 escalation: use verified https://timestamp.sectigo.com and remove `cache: npm` from release.yml `package`; re-delegated phase-0005 to open sub-gui-p5
+- phase-0005 done; its Verify block exits 0
