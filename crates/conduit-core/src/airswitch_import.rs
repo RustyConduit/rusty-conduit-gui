@@ -72,6 +72,8 @@ pub enum ImportError {
     AmbiguousSwitch { available: Vec<String> },
     #[error("SwitchProfile cycle detected: {}", .cycle.join(" -> "))]
     Cycle { cycle: Vec<String> },
+    #[error("the SwitchProfiles are too complex to import: {0}")]
+    TooComplex(String),
 }
 
 impl From<engine::ImportError> for ImportError {
@@ -84,6 +86,7 @@ impl From<engine::ImportError> for ImportError {
             E::NotSwitchProfile { name, kind, available } => Self::NotSwitchProfile { name, kind, available },
             E::AmbiguousSwitch { available } => Self::AmbiguousSwitch { available },
             E::Cycle { cycle } => Self::Cycle { cycle },
+            E::TooComplex(m) => Self::TooComplex(m),
         }
     }
 }
@@ -464,5 +467,20 @@ mod tests {
         let err = import_airswitch_bak(&cyclic, Some("a")).unwrap_err();
         assert!(matches!(err, ImportError::Cycle { .. }), "{err}");
         assert!(err.to_string().contains("a -> b -> a"), "{err}");
+    }
+
+    #[test]
+    fn airswitch_rejects_excessive_nesting_depth() {
+        let mut obj = serde_json::Map::new();
+        for i in 0..33 {
+            let next = if i + 1 < 33 { format!("s{}", i + 1) } else { "direct".to_string() };
+            obj.insert(
+                format!("+s{i}"),
+                json!({ "profileType": "SwitchProfile", "defaultProfileName": next, "rules": [] }),
+            );
+        }
+        let bak = serde_json::Value::Object(obj).to_string();
+        let err = import_airswitch_bak(&bak, Some("s0")).unwrap_err();
+        assert!(matches!(err, ImportError::TooComplex(_)), "{err}");
     }
 }
