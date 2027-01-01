@@ -1,6 +1,6 @@
 # phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0002
 - Goal: Require `(kind, host, port, username)` to match before preserving vaulted passwords in `merge_external_toml`, and replace unbounded / TOCTOU file reads with pre- and post-open regular-file `File::take(MAX + 1)` reads across runtime, vault, and Tauri controllers.
