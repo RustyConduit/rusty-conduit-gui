@@ -238,14 +238,16 @@ pub(crate) fn port_forward_problem_in(
 }
 
 /// Short `ssh` flags that break tunnel isolation. Case-sensitive, as `ssh` treats them.
-const DENIED_SHORT_FLAGS: &[&str] = &["F", "J", "i", "O", "S", "A", "a", "W"];
+const DENIED_SHORT_FLAGS: &[&str] = &["F", "J", "i", "O", "S", "A", "a", "W", "I", "E"];
 
 /// `ssh_config` options that break tunnel isolation. Matched case-insensitively, as `ssh` does.
 const DENIED_OPTIONS: &[&str] = &[
     "ProxyCommand", "ProxyJump", "IdentityAgent", "IdentityFile", "UserKnownHostsFile",
     "GlobalKnownHostsFile", "StrictHostKeyChecking", "ControlPath", "ControlMaster",
     "ControlPersist", "ForwardAgent", "Include", "LocalCommand", "PermitLocalCommand",
-    "RemoteCommand", "KnownHostsCommand", "UpdateHostKeys", "Host", "Match",
+    "RemoteCommand", "KnownHostsCommand", "UpdateHostKeys", "Host", "Match", "PKCS11Provider",
+    "SecurityKeyProvider", "IdentitiesOnly", "CertificateFile", "HostName", "HostKeyAlias",
+    "VerifyHostKeyDNS",
 ];
 
 /// Short flags that consume the rest of their token as a value, from `ssh`'s getopt string.
@@ -266,8 +268,12 @@ fn denied_option(text: &str) -> Option<&'static str> {
 ///
 /// Every token is checked as a possible option, so the value after a separate `-o` is caught
 /// without tracking position. Short flags are walked like getopt, so `-Fconfig`, `-i/path`,
-/// and clusters such as `-vA` or `-voProxyCommand=x` all match.
+/// and clusters such as `-vA` or `-voProxyCommand=x` all match. `--` is denied too: it would end
+/// option parsing before the app's own target.
 pub(crate) fn denylisted_flag(token: &str) -> Option<&'static str> {
+    if token == "--" {
+        return Some("--");
+    }
     let undashed = token
         .strip_prefix("--")
         .or_else(|| token.strip_prefix('-'))
@@ -292,6 +298,39 @@ pub(crate) fn denylisted_flag(token: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Whether `ssh` reads the token after `token` as its value: the first value flag in the cluster
+/// is also its last character. In `-lp` the `p` is the value of `-l`, so it takes nothing more.
+fn takes_next_token(token: &str) -> bool {
+    token
+        .strip_prefix('-')
+        .and_then(|cluster| cluster.find(|c| VALUE_FLAGS.contains(c)).map(|at| at + 1 == cluster.len()))
+        .unwrap_or(false)
+}
+
+/// Checks OpenSSH `extra_args`: no denylisted flag or option, and no positional token, which
+/// `ssh` would read as the host to connect to in place of the app's own target.
+///
+/// A token used up as a flag's value is not itself read as a flag, so in `-o -p host` the `host`
+/// is still positional.
+pub(crate) fn validate_extra_args(args: &[String]) -> Result<(), ValidateError> {
+    let mut is_value = false;
+    for arg in args {
+        if let Some(flag) = denylisted_flag(arg) {
+            return Err(ValidateError::IsolationDenylist { flag, arg: arg.clone() });
+        }
+        if is_value {
+            is_value = false;
+            continue;
+        }
+        // `ssh` reads a lone `-` as a positional token as well.
+        if !arg.starts_with('-') || arg == "-" {
+            return Err(ValidateError::IsolationDenylist { flag: "positional", arg: arg.clone() });
+        }
+        is_value = takes_next_token(arg);
+    }
+    Ok(())
 }
 
 /// Mirror of the TCP keepalive range checks in `Config::validate` (Linux kernel limits).
@@ -394,14 +433,7 @@ pub fn validate(profile: &SessionProfile) -> Result<(), ValidateError> {
 
     // OpenSSH isolation: `extra_args` must not carry flags that let a compromised target or
     // the remote break out of the sandbox. This GUI-owned denylist sits on top of the engine.
-    for arg in &profile.openssh.extra_args {
-        if let Some(flag) = denylisted_flag(arg) {
-            return Err(ValidateError::IsolationDenylist {
-                flag,
-                arg: arg.clone(),
-            });
-        }
-    }
+    validate_extra_args(&profile.openssh.extra_args)?;
 
     // Reconnect backoff ordering.
     if profile.tunnel.reconnect_initial_delay > profile.tunnel.reconnect_max_delay {
@@ -588,7 +620,7 @@ mod tests {
     fn denylist_rejects_short_flags_standalone_and_attached() {
         for arg in [
             "-F", "-Fconfig", "-J", "-Jjump", "-i", "-i/path", "-O", "-Ocheck", "-S",
-            "-S/tmp/ctl", "-A", "-a", "-W", "-Whost:22",
+            "-S/tmp/ctl", "-A", "-a", "-W", "-Whost:22", "-I", "-I/tmp/evil.so", "-E", "-E/tmp/log",
         ] {
             assert!(denied(&[arg]), "{arg} must be rejected");
         }
@@ -596,7 +628,7 @@ mod tests {
 
     #[test]
     fn denylist_rejects_flags_inside_a_cluster() {
-        for arg in ["-vA", "-qa", "-vFconfig", "-vvi/path", "-CS/tmp/ctl", "-voProxyCommand=x"] {
+        for arg in ["-vA", "-qa", "-vFconfig", "-vvi/path", "-CS/tmp/ctl", "-voProxyCommand=x", "-vI/tmp/evil.so", "-vE/tmp/log"] {
             assert!(denied(&[arg]), "{arg} must be rejected");
         }
     }
@@ -627,6 +659,53 @@ mod tests {
     }
 
     #[test]
+    fn denylist_covers_providers_identity_and_host_key_options() {
+        for option in [
+            "PKCS11Provider", "SecurityKeyProvider", "IdentitiesOnly", "CertificateFile", "HostName",
+            "HostKeyAlias", "VerifyHostKeyDNS",
+        ] {
+            assert_eq!(denylisted_flag(&format!("-o{option}=x")), Some(option));
+            assert!(denied(&["-o", &format!("{option}=x")]), "-o {option}=x must be rejected");
+        }
+    }
+
+    #[test]
+    fn denylist_rejects_the_end_of_options_marker() {
+        assert_eq!(denylisted_flag("--"), Some("--"));
+        for args in [&["--"][..], &["-v", "--"], &["--", "evil.example.com"], &["-p", "--"]] {
+            assert!(denied(args), "{args:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn positional_tokens_are_rejected() {
+        for args in [
+            &["evil.example.com"][..],
+            &["-v", "evil.example.com"],
+            &["-vvv", "evil.example.com"],
+            &["Compression=yes"],
+            &["-"],
+            &[""],
+            // The value is attached, or already given.
+            &["-p2222", "evil.example.com"],
+            &["-oCompression=yes", "evil.example.com"],
+            &["-p", "2222", "evil.example.com"],
+            // `p` is the value of `-l`, and `-p` is the value of `-o`.
+            &["-lp", "evil.example.com"],
+            &["-o", "-p", "evil.example.com"],
+        ] {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            assert!(
+                matches!(
+                    validate_extra_args(&args),
+                    Err(ValidateError::IsolationDenylist { flag: "positional", .. })
+                ),
+                "{args:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn denylist_error_names_the_canonical_option() {
         let mut p = forward_profile();
         p.openssh.extra_args = vec!["-o".into(), "proxycommand=nc %h %p".into()];
@@ -650,6 +729,8 @@ mod tests {
             &["-p2222"],
             &["-lFoo"],
             &["-c", "aes256-gcm@openssh.com"],
+            &["-vp", "2222", "-C"],
+            &["-L", "8080:localhost:80", "-R", "9090:localhost:90"],
         ] {
             assert!(!denied(args), "{args:?} must be allowed");
         }

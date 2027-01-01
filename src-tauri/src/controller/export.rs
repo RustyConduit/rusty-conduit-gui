@@ -17,7 +17,6 @@
 //! migration into Tunnels and Proxies first.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::future::Future;
 use std::sync::PoisonError;
@@ -40,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::import_export::read_bounded_file;
 use super::keys::{require_name, write_private_file, KEY_RECORD, PASSWORD_RECORD};
 use super::mitm_ca::{ca_id_from_record, stored_facts, MITM_CA_RECORD};
 use super::{
@@ -823,11 +823,7 @@ impl AppController {
         passphrase: Option<SecretInput>,
         replace_existing: bool,
     ) -> Result<ImportSummary, AppError> {
-        let io_error = |e: std::io::Error| AppError::Io(format!("failed to read {}: {e}", path.display()));
-        if fs::metadata(path).map_err(io_error)?.len() > MAX_IMPORT_BYTES {
-            return Err(AppError::Invalid("this file is too large to be a config export".into()));
-        }
-        let data = fs::read(path).map_err(io_error)?;
+        let data = read_bounded_file(path, MAX_IMPORT_BYTES, "config export")?;
         let legacy = serde_json::from_slice::<LegacyKeyBackupProbe>(&data)
             .is_ok_and(|p| p.magic == LEGACY_KEY_BACKUP_MAGIC);
         if legacy {
@@ -1191,6 +1187,7 @@ mod tests {
     use super::super::mitm_ca::{test_ca, MitmCaUpload};
     use conduit_core::{HostKeyLookup, HostKeyRecord, MitmConfig, Timestamp};
     use serde_json::{json, Value};
+    use std::fs;
 
     const PASSWORD: &str = "export-canary-password-71fe";
     const BUNDLE_PASS: &str = "Export-Canary-Bundle-Pass-a4d1";
@@ -1779,6 +1776,29 @@ mod tests {
         assert!(!error.to_string().contains(PASSWORD), "errors must not quote file content");
 
         assert_eq!(c.config_snapshot(), before);
+    }
+
+    #[test]
+    fn import_config_refuses_oversized_files_directories_and_devices() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let large = files.path().join("large.json");
+        // Sparse: takes no disk space.
+        fs::File::create(&large).unwrap().set_len(MAX_IMPORT_BYTES + 1).unwrap();
+        let err = c.import_config(&large, None, true).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Invalid(m) if m == "this file is too large to be a config export"),
+            "{err:?}"
+        );
+        let mut not_files = vec![files.path()];
+        if cfg!(unix) {
+            not_files.push(Path::new("/dev/zero"));
+        }
+        for path in not_files {
+            let err = c.import_config(path, None, true).unwrap_err();
+            assert!(matches!(&err, AppError::Io(m) if m.contains("not a regular file")), "{err:?}");
+        }
     }
 
     // ---------------------------------------------------------------------------------------

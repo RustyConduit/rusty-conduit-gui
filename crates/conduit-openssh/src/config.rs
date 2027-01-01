@@ -96,7 +96,7 @@ fn render_config_for(config: &SessionConfig, windows: bool) -> Result<String, Co
         "auto" => "any",
         _ => return Err(ConfigError::InvalidIpVersion(config.ip_version.clone())),
     };
-    let known_hosts = quote_path(&config.known_hosts_path)?;
+    let known_hosts = quote_path_for(&config.known_hosts_path, windows)?;
     let alive_secs = config
         .server_alive_interval
         .as_secs()
@@ -111,7 +111,7 @@ fn render_config_for(config: &SessionConfig, windows: bool) -> Result<String, Co
         if !aliases.insert(alias.clone()) {
             return Err(ConfigError::DuplicateHop(hop.hop_id.clone()));
         }
-        let identity_agent = optional_path(hop.identity_agent.as_deref())?;
+        let identity_agent = optional_path(hop.identity_agent.as_deref(), windows)?;
 
         out.push_str(&format!("Host {alias}\n"));
         let mut directive = |name: &str, value: &str| {
@@ -130,7 +130,7 @@ fn render_config_for(config: &SessionConfig, windows: bool) -> Result<String, Co
             directive("IdentityFile", "none");
         }
         for file in &hop.identity_files {
-            directive("IdentityFile", &quote_path(file)?);
+            directive("IdentityFile", &quote_path_for(file, windows)?);
         }
         directive("ControlMaster", "no");
         directive("ControlPath", "none");
@@ -149,7 +149,29 @@ fn render_config_for(config: &SessionConfig, windows: bool) -> Result<String, Co
         }
         out.push('\n');
     }
+    out.push_str(&fallback_stanza(&known_hosts));
     Ok(out)
+}
+
+/// A `Host *` block that keeps any host other than the hops above isolated too. It must come
+/// last: `ssh` uses the first value it finds, and `conduit-worker` finds hops by block position.
+fn fallback_stanza(known_hosts: &str) -> String {
+    let mut out = String::from("Host *\n");
+    for (name, value) in [
+        ("UserKnownHostsFile", known_hosts),
+        ("GlobalKnownHostsFile", "none"),
+        ("StrictHostKeyChecking", "yes"),
+        ("IdentitiesOnly", "yes"),
+        ("IdentityAgent", "none"),
+        ("IdentityFile", "none"),
+        ("ControlMaster", "no"),
+        ("ControlPath", "none"),
+        ("UpdateHostKeys", "no"),
+        ("ForwardAgent", "no"),
+    ] {
+        out.push_str(&format!("    {name} {value}\n"));
+    }
+    out
 }
 
 /// `ssh` runs this through a shell on Unix, so its arguments use shell quoting.
@@ -159,7 +181,7 @@ fn proxy_command(
     windows: bool,
 ) -> Result<String, ConfigError> {
     let arg = |value: &str| -> Result<String, ConfigError> {
-        check_path(value)?;
+        check_path_for(value, windows)?;
         let quoted = if windows {
             format!("\"{value}\"")
         } else {
@@ -175,12 +197,12 @@ fn proxy_command(
     ))
 }
 
-fn optional_path(path: Option<&str>) -> Result<Option<String>, ConfigError> {
-    path.map(quote_path).transpose()
+fn optional_path(path: Option<&str>, windows: bool) -> Result<Option<String>, ConfigError> {
+    path.map(|path| quote_path_for(path, windows)).transpose()
 }
 
-fn quote_path(path: &str) -> Result<String, ConfigError> {
-    check_path(path)?;
+fn quote_path_for(path: &str, windows: bool) -> Result<String, ConfigError> {
+    check_path_for(path, windows)?;
     Ok(quote(&path.replace('%', "%%")))
 }
 
@@ -191,12 +213,18 @@ fn quote(value: &str) -> String {
 
 /// Rejects anything `ssh` would expand instead of reading literally: `~`, `$VAR`, `${VAR}`, and
 /// the bare `SSH_AUTH_SOCK` keyword, which has no directory separator.
-fn check_path(path: &str) -> Result<(), ConfigError> {
+///
+/// On Windows it also rejects what double quotes do not protect in a `ProxyCommand`: shell
+/// metacharacters, and a trailing `\`, which would escape the closing quote.
+fn check_path_for(path: &str, windows: bool) -> Result<(), ConfigError> {
     let literal = path.contains(['/', '\\'])
         && !path.starts_with('~')
         && !path.contains(['"', '$'])
         && !path.chars().any(char::is_control);
-    if literal {
+    let shell_safe = !windows
+        || !(path.ends_with('\\')
+            || path.contains(['&', '|', '^', '>', '<', '%', ';', '`']));
+    if literal && shell_safe {
         Ok(())
     } else {
         Err(ConfigError::InvalidPath(path.to_string()))
@@ -415,6 +443,61 @@ mod tests {
     }
 
     #[test]
+    fn config_ends_with_a_hardened_fallback_host() {
+        let text = render_config_for(&session(vec![hop("a", "a.test"), hop("b", "b.test")]), false)
+            .unwrap();
+        let hosts: Vec<_> = text.lines().filter_map(|l| l.strip_prefix("Host ")).collect();
+        assert_eq!(hosts.len(), 3);
+        assert!(hosts[..2].iter().all(|h| h.starts_with("rc-")), "{hosts:?}");
+        assert_eq!(hosts[2], "*");
+        let (_, fallback) = text.split_once("Host *\n").unwrap();
+        let lines: Vec<_> = fallback.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "UserKnownHostsFile \"/run/rc-1/known_hosts\"",
+                "GlobalKnownHostsFile none",
+                "StrictHostKeyChecking yes",
+                "IdentitiesOnly yes",
+                "IdentityAgent none",
+                "IdentityFile none",
+                "ControlMaster no",
+                "ControlPath none",
+                "UpdateHostKeys no",
+                "ForwardAgent no",
+            ]
+        );
+    }
+
+    #[test]
+    fn config_rejects_unsafe_windows_paths() {
+        let bad = [
+            r"C:\Temp\rc-1\", r"C:\a&b\x", r"C:\a|b\x", r"C:\a^b\x", r"C:\a>b\x", r"C:\a<b\x",
+            r"C:\a%b\x", r"C:\a;b\x", r"C:\a`b\x",
+        ];
+        let setters: [fn(&mut SessionConfig, String); 6] = [
+            |c, p| c.worker_path = p,
+            |c, p| c.config_path = p,
+            |c, p| c.ssh_bin = p,
+            |c, p| c.known_hosts_path = p,
+            |c, p| c.hops[0].identity_agent = Some(p),
+            |c, p| c.hops[0].identity_files = vec![p],
+        ];
+        for path in bad {
+            for set in setters {
+                let mut config = session(vec![hop("a", "a.test"), hop("b", "b.test")]);
+                set(&mut config, path.into());
+                assert_eq!(
+                    render_config_for(&config, true),
+                    Err(ConfigError::InvalidPath(path.into()))
+                );
+                // On Unix these are ordinary characters, and the quoting covers them.
+                assert!(render_config_for(&config, false).is_ok(), "{path}");
+            }
+        }
+    }
+
+    #[test]
     fn config_rejects_empty_and_duplicate_chains() {
         assert_eq!(
             render_config_for(&session(Vec::new()), false),
@@ -486,5 +569,60 @@ mod tests {
         assert!(proxy.contains("hop-proxy") && proxy.contains("--hop 0"));
         assert!(!effective.lines().any(|l| l.starts_with("proxyjump ")));
         assert!(!effective.contains("/.ssh/"), "{effective}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_ssh_applies_the_fallback_only_to_unknown_hosts() {
+        use std::process::Command;
+
+        let dir = RuntimeDir::create().unwrap();
+        let path = dir.path().join("config");
+        let known_hosts = dir.path().join("known_hosts");
+        let agent = dir.path().join("a.sock");
+        let key = dir.path().join("key.pub");
+        let mut target = hop("a", "127.0.0.1");
+        target.identity_agent = Some(agent.to_str().unwrap().into());
+        target.identity_files = vec![key.to_str().unwrap().into()];
+        let alias = hop_alias(&target);
+        let mut config = session(vec![target]);
+        config.config_path = path.to_str().unwrap().into();
+        config.known_hosts_path = known_hosts.to_str().unwrap().into();
+        write_config(&config).unwrap();
+
+        let effective = |host: &str| {
+            let output = Command::new("/usr/bin/ssh")
+                .args(["-G", "-F", path.to_str().unwrap(), "--", host])
+                .env_remove("SSH_AUTH_SOCK")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let unknown = effective("evil.example.com");
+        for line in [
+            "hostname evil.example.com".to_string(),
+            format!("userknownhostsfile {}", known_hosts.display()),
+            "globalknownhostsfile none".to_string(),
+            "stricthostkeychecking true".to_string(),
+            "identitiesonly yes".to_string(),
+            "identityagent none".to_string(),
+            "identityfile none".to_string(),
+            "controlmaster false".to_string(),
+            "updatehostkeys false".to_string(),
+            "forwardagent no".to_string(),
+        ] {
+            assert!(unknown.lines().any(|l| l == line), "missing {line}\n{unknown}");
+        }
+        assert!(!unknown.contains("/.ssh/"), "{unknown}");
+
+        // A hop keeps its own agent and key.
+        let known = effective(&alias);
+        for line in [
+            format!("identityagent {}", agent.display()),
+            format!("identityfile {}", key.display()),
+        ] {
+            assert!(known.lines().any(|l| l == line), "missing {line}\n{known}");
+        }
     }
 }

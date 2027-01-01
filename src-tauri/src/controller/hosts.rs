@@ -11,7 +11,11 @@ use conduit_runtime::HostKeyPrompt;
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::import_export::read_bounded_text;
 use super::{AppController, AppError};
+
+/// Largest `known_hosts` file that is read.
+const MAX_KNOWN_HOSTS_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Per-hop result of a chain test.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -156,8 +160,7 @@ impl AppController {
         port: u16,
         path: &Path,
     ) -> Result<HostKeyEntry, AppError> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| AppError::Io(format!("cannot read {}: {e}", path.display())))?;
+        let content = read_bounded_text(path, MAX_KNOWN_HOSTS_BYTES, "known_hosts file")?;
         let imported = parse_openssh_known_hosts_for_host(&content, host, port)
             .into_iter()
             .next()
@@ -296,6 +299,28 @@ mod tests {
         assert!(matches!(err, AppError::NotFound { .. }), "{err:?}");
         assert!(c.known_hosts().read().unwrap().entries.is_empty());
         assert!(!dir.path().join("known_hosts.json").exists());
+    }
+
+    #[test]
+    fn import_known_host_refuses_oversized_files_directories_and_devices() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let import = |path: &Path| c.import_known_host_from_file("hop-1", "example.com", 22, path).unwrap_err();
+        let large = files.path().join("large");
+        // Sparse: takes no disk space.
+        std::fs::File::create(&large).unwrap().set_len(MAX_KNOWN_HOSTS_BYTES + 1).unwrap();
+        let err = import(&large);
+        assert!(matches!(&err, AppError::Invalid(m) if m.contains("too large")), "{err:?}");
+        let mut not_files = vec![files.path()];
+        if cfg!(unix) {
+            not_files.push(Path::new("/dev/zero"));
+        }
+        for path in not_files {
+            let err = import(path);
+            assert!(matches!(&err, AppError::Io(m) if m.contains("not a regular file")), "{err:?}");
+        }
+        assert!(c.known_hosts().read().unwrap().entries.is_empty());
     }
 
     #[test]

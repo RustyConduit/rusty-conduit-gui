@@ -128,6 +128,7 @@ fn hop_proxy(args: &[OsString]) -> ExitCode {
         .arg(&args.config)
         .arg("-W")
         .arg(forward_target(&args.host, args.port))
+        .arg("--")
         .arg(alias)
         .env_clear()
         .envs(build_child_env(std::env::vars_os(), &askpass));

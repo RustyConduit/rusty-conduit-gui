@@ -208,16 +208,11 @@ pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), AppErr
         .unwrap_or_else(|| Path::new("."));
     let temp = dir.join(format!(".conduit-backup-{}.tmp", Uuid::new_v4()));
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
+        let mut file = conduit_vault::create_private_file(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        // Closed first: Windows cannot rename a file that is still open here.
+        drop(file);
         fs::rename(&temp, path)
     })();
     if result.is_err() {

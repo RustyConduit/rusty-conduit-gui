@@ -31,6 +31,12 @@ struct Slot {
     secret: Option<Zeroizing<String>>,
 }
 
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
 type Slots = Arc<Mutex<Vec<Slot>>>;
 
 /// A running askpass endpoint. Stops when shut down or dropped.
@@ -105,6 +111,9 @@ impl Drop for AskpassServer {
             let _ = self.stop.send(true);
             task.abort();
             platform::cleanup(&self.endpoint);
+        }
+        for t in &mut self.tokens {
+            t.zeroize();
         }
     }
 }
@@ -282,10 +291,15 @@ pub enum AskpassError {
     Io(#[from] io::Error),
 }
 
-/// Only password prompts are answered. A passphrase, confirmation, or one-time-code prompt must
-/// not receive the password or use up its single delivery.
+/// Parts of a lowercased prompt that ask for something other than the login password, even when
+/// the prompt also says "password": a key passphrase, a password change, or a smartcard PIN.
+const NOT_LOGIN_PROMPTS: &[&str] = &["passphrase", "new ", "retype", "pin for", "enter pin"];
+
+/// Only login password prompts are answered. A passphrase, password-change, PIN, confirmation,
+/// or one-time-code prompt must not receive the password or use up its single delivery.
 fn is_password_prompt(prompt: &str) -> bool {
-    prompt.to_ascii_lowercase().contains("password")
+    let prompt = prompt.to_ascii_lowercase();
+    prompt.contains("password") && !NOT_LOGIN_PROMPTS.iter().any(|part| prompt.contains(part))
 }
 
 /// Fetches this hop's secret from the server.
@@ -302,9 +316,10 @@ pub fn fetch_secret(askpass: &AskpassEnv) -> Result<Zeroizing<Vec<u8>>, AskpassE
     }
 }
 
-/// Answers one `ssh` prompt on stdout using the askpass variables in the environment.
+/// Answers one `ssh` prompt on stdout using the askpass variables in the environment. `ssh`
+/// always passes its prompt, so a call without one is refused.
 pub fn run_askpass_client(prompt: Option<&str>) -> Result<(), AskpassError> {
-    if prompt.is_some_and(|p| !is_password_prompt(p)) {
+    if !prompt.is_some_and(is_password_prompt) {
         return Err(AskpassError::NotPasswordPrompt);
     }
     let askpass = AskpassEnv::from_process_env().ok_or(AskpassError::MissingEnv)?;
@@ -321,6 +336,7 @@ pub fn run_askpass_client(prompt: Option<&str>) -> Result<(), AskpassError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::wipe_probe::wiped_on_drop;
     use crate::runtime_dir::RuntimeDir;
 
     fn client(server: &AskpassServer, hop: usize, token: &str) -> AskpassEnv {
@@ -417,9 +433,57 @@ mod tests {
     fn askpass_answers_only_password_prompts() {
         assert!(is_password_prompt("alice@example.com's password: "));
         assert!(is_password_prompt("Password: "));
+        assert!(is_password_prompt("(alice@example.com) Password: "));
+        assert!(is_password_prompt("Password for alice@example.com:"));
         assert!(!is_password_prompt("Enter passphrase for key: "));
         assert!(!is_password_prompt("Verification code: "));
         assert!(!is_password_prompt("Are you sure (yes/no)? "));
+    }
+
+    #[test]
+    fn askpass_rejects_prompts_that_only_mention_a_password() {
+        // All but the last two also contain "password", so each rejected part is tested alone.
+        for prompt in [
+            "Enter passphrase for key '/home/alice/password.key': ",
+            "New password: ",
+            "Enter new UNIX password: ",
+            "Retype password: ",
+            "Retype new password: ",
+            "PIN for password token: ",
+            "Enter PIN or password: ",
+            "Enter PIN for ED25519-SK key /home/alice/key: ",
+            "Enter PIN for 'PIV Card': ",
+        ] {
+            assert!(!is_password_prompt(prompt), "{prompt}");
+            assert!(
+                matches!(
+                    run_askpass_client(Some(prompt)),
+                    Err(AskpassError::NotPasswordPrompt)
+                ),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn askpass_client_rejects_a_missing_prompt() {
+        assert!(matches!(
+            run_askpass_client(None),
+            Err(AskpassError::NotPasswordPrompt)
+        ));
+    }
+
+    #[tokio::test]
+    async fn askpass_tokens_are_wiped_on_drop() {
+        let slot = Slot {
+            token: "ab".repeat(TOKEN_BYTES),
+            secret: None,
+        };
+        assert!(wiped_on_drop(slot, |slot| &slot.token));
+        for hop in 0..3 {
+            let (_dir, server) = started().await;
+            assert!(wiped_on_drop(server, |s| &s.tokens()[hop]), "{hop}");
+        }
     }
 
     #[test]

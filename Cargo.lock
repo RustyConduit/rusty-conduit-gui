@@ -862,6 +862,7 @@ dependencies = [
  "thiserror 2.0.24",
  "uuid",
  "windows-native-keyring-store",
+ "windows-sys 0.101.0",
  "zbus-secret-service-keyring-store",
  "zeroize",
 ]

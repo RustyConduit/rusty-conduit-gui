@@ -25,7 +25,7 @@ use crate::block_lists::{block_list, BlockListGroup};
 use crate::model::{ForwardDirection, ForwardProxyProtocol, LoggingConfig};
 use crate::v2_mapping::{build_routing_input, proxy_referenced_targets};
 use crate::v2_model::{GlobalFilterConfig, Proxy, TargetRef, Tunnel, TunnelId, UpstreamKind};
-use crate::validate::{denylisted_flag, keepalive_problem, port_forward_problem_in};
+use crate::validate::{keepalive_problem, port_forward_problem_in, validate_extra_args};
 use crate::{MappingError, SshIpVersion, ValidateError};
 
 /// Errors raised when a [`Proxy`] fails validation. Every variant is `FATAL`.
@@ -179,11 +179,7 @@ pub fn validate_tunnel(tunnel: &Tunnel) -> Result<(), ValidateError> {
         }
     }
 
-    for arg in &tunnel.openssh.extra_args {
-        if let Some(flag) = denylisted_flag(arg) {
-            return Err(ValidateError::IsolationDenylist { flag, arg: arg.clone() });
-        }
-    }
+    validate_extra_args(&tunnel.openssh.extra_args)?;
 
     let k = &tunnel.keepalive;
     if k.reconnect_initial_delay > k.reconnect_max_delay {
@@ -423,6 +419,44 @@ mod tests {
         assert!(matches!(validate_tunnel(&t), Err(ValidateError::EmptySshTarget)));
         t.hops.clear();
         assert!(matches!(validate_tunnel(&t), Err(ValidateError::MissingSshTarget)));
+    }
+
+    #[test]
+    fn tunnel_extra_args_checks() {
+        let check = |args: &[&str]| {
+            let mut t = tunnel();
+            t.openssh.extra_args = args.iter().map(ToString::to_string).collect();
+            validate_tunnel(&t)
+        };
+        for args in [
+            &["-I/tmp/evil.so"][..],
+            &["-E", "/tmp/log"],
+            &["-oPKCS11Provider=/tmp/evil.so"],
+            &["-o", "SecurityKeyProvider=/tmp/evil.so"],
+            &["-oIdentitiesOnly=no"],
+            &["-oCertificateFile=/tmp/cert"],
+            &["-oHostName=evil.example.com"],
+            &["-oHostKeyAlias=evil"],
+            &["-oVerifyHostKeyDNS=yes"],
+            &["--"],
+            &["evil.example.com"],
+            &["-v", "evil.example.com"],
+        ] {
+            assert!(
+                matches!(check(args), Err(ValidateError::IsolationDenylist { .. })),
+                "{args:?} must be rejected"
+            );
+        }
+        for args in [
+            &["-o", "Compression=yes"][..],
+            &["-p", "2222"],
+            &["-p2222"],
+            &["-lFoo"],
+            &["-c", "aes256-gcm@openssh.com"],
+            &["-vvv"],
+        ] {
+            assert!(check(args).is_ok(), "{args:?} must be allowed");
+        }
     }
 
     #[test]

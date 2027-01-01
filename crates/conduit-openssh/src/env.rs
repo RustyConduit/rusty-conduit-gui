@@ -6,6 +6,8 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 
+use zeroize::Zeroize;
+
 /// Askpass IPC endpoint.
 pub const ENV_ENDPOINT: &str = "CONDUIT_ASKPASS_ENDPOINT";
 /// Comma-separated tokens for hops `0..=CONDUIT_ASKPASS_HOP`.
@@ -54,6 +56,14 @@ impl fmt::Debug for AskpassEnv {
             .field("tokens", &self.tokens.len())
             .field("hop", &self.hop)
             .finish()
+    }
+}
+
+impl Drop for AskpassEnv {
+    fn drop(&mut self) {
+        for token in &mut self.tokens {
+            token.zeroize();
+        }
     }
 }
 
@@ -109,7 +119,8 @@ where
     env
 }
 
-fn is_allowed(name: &OsStr) -> bool {
+/// Whether a child process may inherit the variable `name`.
+pub(crate) fn is_allowed(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
@@ -122,8 +133,58 @@ fn is_allowed(name: &OsStr) -> bool {
     })
 }
 
+/// Lets tests check that a secret's heap buffer is zeroed before it is freed.
+#[cfg(test)]
+pub(crate) mod wipe_probe {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Address and length of the watched bytes. A zero length watches nothing.
+        static WATCHED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        static WIPED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    struct WipeProbe;
+
+    #[global_allocator]
+    static ALLOCATOR: WipeProbe = WipeProbe;
+
+    // SAFETY: every call is forwarded unchanged to `System`.
+    unsafe impl GlobalAlloc for WipeProbe {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller upholds the `GlobalAlloc` contract.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let (address, len) = WATCHED.get();
+            if len > 0 && address == ptr as usize {
+                // SAFETY: the block is not freed yet, and its first `len` bytes held a string.
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                WIPED.set(Some(bytes.iter().all(|byte| *byte == 0)));
+                WATCHED.set((0, 0));
+            }
+            // SAFETY: the caller upholds the `GlobalAlloc` contract.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// Drops `value` on this thread and reports whether `secret`'s bytes were zero when freed.
+    pub(crate) fn wiped_on_drop<T>(value: T, secret: impl FnOnce(&T) -> &str) -> bool {
+        let text = secret(&value);
+        assert!(!text.is_empty());
+        WIPED.set(None);
+        WATCHED.set((text.as_ptr() as usize, text.len()));
+        drop(value);
+        WATCHED.set((0, 0));
+        WIPED.get().expect("the secret was not freed")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::wipe_probe::wiped_on_drop;
     use super::*;
 
     fn askpass() -> AskpassEnv {
@@ -194,6 +255,17 @@ mod tests {
         assert_eq!(inner.tokens, ["t0", "t1"]);
         assert_eq!(inner.token(), Some("t1"));
         assert!(askpass().for_hop(3).is_none());
+    }
+
+    #[test]
+    fn env_tokens_are_wiped_on_drop() {
+        // The probe itself must notice a token that is freed without being wiped.
+        assert!(!wiped_on_drop("t0".to_string(), |token| token));
+        for hop in 0..3 {
+            assert!(wiped_on_drop(askpass(), |env| &env.tokens[hop]), "{hop}");
+        }
+        let narrowed = askpass().for_hop(1).unwrap();
+        assert!(wiped_on_drop(narrowed, |env| &env.tokens[1]));
     }
 
     #[test]

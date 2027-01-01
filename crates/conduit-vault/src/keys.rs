@@ -14,7 +14,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey};
 use russh::keys::ssh_key::LineEnding;
@@ -143,9 +143,9 @@ pub fn generate_key(algo: KeyGenAlgorithm) -> Result<(PrivateKey, KeyInfo), Vaul
             use elliptic_curve::sec1::ToSec1Point;
             use russh::keys::ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey, KeypairData};
 
-            let mut bytes = [0u8; 32];
-            fill_random(&mut bytes);
-            let sk = p256::SecretKey::from_slice(&bytes).map_err(|_| KeyError::Crypto {
+            let mut bytes = Zeroizing::new([0u8; 32]);
+            fill_random(&mut bytes[..]);
+            let sk = p256::SecretKey::from_slice(&bytes[..]).map_err(|_| KeyError::Crypto {
                 reason: "generated an invalid P-256 scalar".into(),
             })?;
             let point = sk.public_key().to_sec1_point(false);
@@ -394,7 +394,7 @@ fn build_ecdsa_key(
 // ---------------------------------------------------------------------------
 
 /// A single key entry inside a backup bundle. The private key is stored as normalized OpenSSH PEM;
-/// the vault envelope (or the backup passphrase) is what protects it.
+/// the vault envelope (or the backup passphrase) is what protects it. It is wiped on drop.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupKey {
     /// User-supplied name for the key.
@@ -411,6 +411,12 @@ pub struct BackupKey {
     pub source: String,
     /// Creation time, Unix epoch seconds.
     pub created_at: i64,
+}
+
+impl Drop for BackupKey {
+    fn drop(&mut self) {
+        self.private_key_openssh.zeroize();
+    }
 }
 
 impl fmt::Debug for BackupKey {
@@ -481,6 +487,7 @@ pub fn export_backup(
     let json = serde_json::to_vec_pretty(&payload).map_err(|source| VaultError::Crypto {
         reason: format!("failed to serialize backup payload: {source}"),
     })?;
+    let json = Zeroizing::new(json);
 
     let mut salt = [0u8; SALT_BYTES];
     fill_random(&mut salt);

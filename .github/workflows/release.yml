@@ -39,7 +39,7 @@ jobs:
       prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
       - name: Check out this repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -138,22 +138,20 @@ jobs:
         run: git config --global core.autocrlf false
 
       - name: Check out this repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: rusty-conduit-gui
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
-          cache: npm
-          cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -170,12 +168,6 @@ jobs:
           # A space-separated list: split it on purpose.
           # shellcheck disable=SC2086
           rustup target add $RUST_TARGETS
-
-      - name: Cache Rust builds
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rusty-conduit-gui -> target
-          key: release-${{ matrix.name }}-${{ matrix.container || matrix.os }}
 
       # `npm ci` also installs the Tauri CLI, pinned in package.json as @tauri-apps/cli.
       - name: Build frontend
@@ -213,7 +205,7 @@ jobs:
           $config = @{ bundle = @{ windows = @{
             certificateThumbprint = $cert.Thumbprint
             digestAlgorithm = 'sha256'
-            timestampUrl = 'http://timestamp.digicert.com'
+            timestampUrl = 'https://timestamp.sectigo.com'
           } } } | ConvertTo-Json -Depth 4 -Compress
           $path = Join-Path $env:RUNNER_TEMP 'windows-signing.conf.json'
           Set-Content -Path $path -Value $config -Encoding utf8NoBOM
@@ -310,7 +302,7 @@ jobs:
           fi
 
       - name: Upload release files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bundle-${{ matrix.name }}
           path: rusty-conduit-gui/release-files/*
@@ -324,7 +316,7 @@ jobs:
       contents: write
     steps:
       - name: Download bundles
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bundle-*
           path: dist
@@ -338,7 +330,7 @@ jobs:
           sha256sum --check --strict SHA256SUMS.txt
 
       - name: Upload checksums
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: checksums
           path: dist/SHA256SUMS.txt

@@ -5,6 +5,8 @@
 //! unlocked) and the Proxy keeps only a [`SecretRef`]. No preview, result, or export ever
 //! carries a plaintext secret: exported vaulted passwords become `password_env` references.
 
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use conduit_core::{
@@ -20,6 +22,9 @@ use serde::Serialize;
 use super::keys::write_private_file;
 use super::proxies::ProxySaveResult;
 use super::{secret_ref_from_record, AppController, AppError};
+
+/// Largest CLI `config.toml` or AirSwitch `.bak` that is read.
+const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One imported upstream profile, as the import preview lists it. No secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -133,9 +138,38 @@ pub(crate) fn rule_count(routing: &RoutingTablesConfig) -> usize {
         + routing.socks.as_ref().map_or(0, |t| t.rules.len())
 }
 
+/// Reads the regular file at `path` (symlinks are followed), refusing more than `max_bytes`.
+/// `label` names what the file should be: "this file is too large to be a {label}".
+///
+/// The type is checked before opening, so a FIFO never blocks the open, and again on the open
+/// file, in case `path` was swapped in between. The read itself is capped, so a file that grows
+/// cannot exceed the limit either.
+pub(super) fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, AppError> {
+    let io_error = |e: std::io::Error| AppError::Io(format!("cannot read {}: {e}", path.display()));
+    let not_regular = || AppError::Io(format!("cannot read {}: not a regular file", path.display()));
+    if !fs::metadata(path).map_err(io_error)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = File::open(path).map_err(io_error)?;
+    if !file.metadata().map_err(io_error)?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes).map_err(io_error)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(AppError::Invalid(format!("this file is too large to be a {label}")));
+    }
+    Ok(bytes)
+}
+
+/// [`read_bounded_file`] for a UTF-8 text file.
+pub(super) fn read_bounded_text(path: &Path, max_bytes: u64, label: &str) -> Result<String, AppError> {
+    String::from_utf8(read_bounded_file(path, max_bytes, label)?)
+        .map_err(|e| AppError::Io(format!("cannot read {}: {}", path.display(), e.utf8_error())))
+}
+
 fn read_text(path: &Path) -> Result<String, AppError> {
-    std::fs::read_to_string(path)
-        .map_err(|e| AppError::Io(format!("cannot read {}: {e}", path.display())))
+    read_bounded_text(path, MAX_TEXT_BYTES, "config file")
 }
 
 fn invalid(error: impl ToString) -> AppError {
@@ -725,6 +759,43 @@ mod tests {
             c.preview_toml_import(&bad, Some(CliTomlFormat::RustyConduitSwitch)),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn bounded_read_accepts_the_limit_and_refuses_one_byte_more() {
+        let files = TempDir::new();
+        let path = write(&files, "small", "12345678");
+        assert_eq!(read_bounded_file(&path, 8, "test").unwrap(), b"12345678");
+        let err = read_bounded_file(&path, 7, "test").unwrap_err();
+        assert!(matches!(&err, AppError::Invalid(m) if m == "this file is too large to be a test"), "{err:?}");
+    }
+
+    #[test]
+    fn text_imports_refuse_oversized_files_directories_and_devices() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let large = files.path().join("large");
+        // Sparse: takes no disk space.
+        File::create(&large).unwrap().set_len(MAX_TEXT_BYTES + 1).unwrap();
+        for err in [
+            c.preview_toml_import(&large, None).unwrap_err(),
+            c.preview_airswitch_import(&large).unwrap_err(),
+        ] {
+            assert!(matches!(&err, AppError::Invalid(m) if m.contains("too large")), "{err:?}");
+        }
+        let mut not_files = vec![files.path()];
+        if cfg!(unix) {
+            not_files.push(Path::new("/dev/zero"));
+        }
+        for path in not_files {
+            for err in [
+                c.preview_toml_import(path, None).unwrap_err(),
+                c.preview_airswitch_import(path).unwrap_err(),
+            ] {
+                assert!(matches!(&err, AppError::Io(m) if m.contains("not a regular file")), "{err:?}");
+            }
+        }
     }
 
     #[tokio::test]
