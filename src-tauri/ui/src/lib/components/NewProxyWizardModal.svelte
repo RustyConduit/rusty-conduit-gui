@@ -3,6 +3,7 @@
   import { store, type ProxyPreset } from "../stores.svelte";
   import type { AirSwitchPreview, CliTomlFormat, ImportedProfileSummary, TomlImportPreview } from "../types";
   import BrowseButton from "./BrowseButton.svelte";
+  import Icon, { type IconName } from "./Icon.svelte";
   import ModalDialog from "./ModalDialog.svelte";
 
   interface Props {
@@ -15,29 +16,33 @@
 
   type WizardChoice = ProxyPreset | "import";
 
-  const PRESETS: { choice: WizardChoice; title: string; binary: string; summary: string }[] = [
+  const PRESETS: { choice: WizardChoice; title: string; binary: string; icon: IconName; summary: string }[] = [
     {
       choice: "direct",
       title: "Direct",
       binary: "rusty-conduit",
+      icon: "globe",
       summary: "A local HTTP and SOCKS proxy that connects straight out. No upstreams, no rules.",
     },
     {
       choice: "tunnel",
       title: "Through a tunnel",
       binary: "rusty-conduit-ssh",
+      icon: "tunnel",
       summary: "Sends everything through an SSH Tunnel by default.",
     },
     {
       choice: "switch",
       title: "Auto Switch",
       binary: "rusty-conduit-switch",
+      icon: "routing",
       summary: "Starts direct; add rules that pick a tunnel or upstream per host, port, or time.",
     },
     {
       choice: "import",
       title: "Auto Switch — Import backup",
       binary: "rusty-conduit-switch",
+      icon: "import-export",
       summary: "Browse for an AirSwitch / ZeroOmega / SwitchyOmega .bak backup (or CLI config.toml).",
     },
   ];
@@ -194,9 +199,14 @@
           checked={choice === option.choice}
           onchange={() => (choice = option.choice)}
         />
+        <span class="wizard-icon" aria-hidden="true">
+          <Icon name={option.icon} size={16} />
+        </span>
         <span class="wizard-text">
-          <strong>{option.title}</strong>
-          <small class="muted"><code>{option.binary}</code></small>
+          <span class="wizard-head">
+            <strong>{option.title}</strong>
+            <small class="muted"><code>{option.binary}</code></small>
+          </span>
           <span>{option.summary}</span>
         </span>
       </label>
@@ -334,18 +344,43 @@
     display: flex;
     gap: 0.6rem;
     align-items: flex-start;
-    padding: 0.5rem 0.6rem;
+    padding: 0.6rem 0.7rem;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
+    background: var(--inset);
     cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .wizard-option:hover {
+    border-color: var(--border-strong);
   }
   .wizard-option.selected {
-    background: var(--surface-2);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .wizard-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--accent);
+    flex: none;
+    margin-top: 1px;
+  }
+  .wizard-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .wizard-text {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.2rem;
   }
   .import-preview {
     margin-top: 0.75rem;

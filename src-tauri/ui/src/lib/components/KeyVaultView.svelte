@@ -6,6 +6,7 @@
   import type { KeySource, KeyView, SecretRef, UpstreamPasswordSource, Usage } from "../types";
   import AddKeyModal, { type AddKeyMode } from "./AddKeyModal.svelte";
   import CaVaultSection from "./CaVaultSection.svelte";
+  import Icon from "./Icon.svelte";
   import ModalDialog from "./ModalDialog.svelte";
 
   const uid = $props.id();
@@ -210,7 +211,16 @@
 
 <main class="content">
   <div class="view-header">
-    <h1>Vault</h1>
+    <div class="vault-title">
+      <Icon name="key" size={18} />
+      <h1>Vault</h1>
+      {#if store.vaultKnown}
+        <span class="pill {ready ? 'ok' : 'busy'}">
+          <Icon name={ready ? "unlock" : "lock"} size={12} />
+          {ready ? (store.vault.keyring ? "Unlocked · OS Keyring" : "Unlocked") : store.vault.initialized ? "Locked" : "Not initialized"}
+        </span>
+      {/if}
+    </div>
   </div>
 
   {#if !ready}
@@ -253,7 +263,7 @@
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                 <strong class="has-tip" tabindex="0" use:tooltip={keyDetails(key)}>{key.name}</strong>
               </td>
-              <td>{key.algorithm}</td>
+              <td><span class="pill accent">{key.algorithm}</span></td>
               <td>{formatDate(key.created_at)}</td>
               <td>
                 <span class="usage-badge" class:used={key.used_by > 0} title={usageNames(key.usage)}>
@@ -408,3 +418,11 @@
     {/snippet}
   </ModalDialog>
 {/if}
+
+<style>
+  .vault-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+</style>

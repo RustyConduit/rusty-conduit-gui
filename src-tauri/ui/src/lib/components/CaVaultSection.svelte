@@ -93,6 +93,14 @@
     }
   }
 
+  /** Remaining validity ratio (0..100) for the CA expiry visual bar. */
+  function expiryPercent(ca: CaView): number {
+    const now = Date.now() / 1000;
+    const span = Math.max(1, ca.not_after - ca.created_at);
+    const remaining = Math.max(0, ca.not_after - now);
+    return Math.min(100, Math.max(4, Math.round((remaining / span) * 100)));
+  }
+
   /** Everything about a CA, for its name's tooltip. */
   function caDetails(ca: CaView): string {
     return [
@@ -135,7 +143,14 @@
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                 <strong class="has-tip" tabindex="0" use:tooltip={caDetails(ca)}>{ca.name}</strong>
               </td>
-              <td><span class={`pill ${expiry.tone}`} title={formatDate(ca.not_after)}>{expiry.label}</span></td>
+              <td>
+                <div class="expiry-cell" title={formatDate(ca.not_after)}>
+                  <span class={`pill ${expiry.tone}`}>{expiry.label}</span>
+                  <div class="expiry-bar" aria-hidden="true">
+                    <div class={`expiry-fill ${expiry.tone}`} style:width={`${expiryPercent(ca)}%`}></div>
+                  </div>
+                </div>
+              </td>
               <td>{formatDate(ca.created_at)}</td>
               <td>
                 <span class="usage-badge" class:used={ca.used_by > 0} title={usageNames(ca.usage)}>
@@ -209,3 +224,30 @@
     {/snippet}
   </ModalDialog>
 {/if}
+
+<style>
+  .expiry-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .expiry-bar {
+    width: 56px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+    flex: none;
+  }
+  .expiry-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--ok);
+  }
+  .expiry-fill.busy {
+    background: var(--busy);
+  }
+  .expiry-fill.alert {
+    background: var(--alert);
+  }
+</style>

@@ -133,6 +133,8 @@
 
 <script lang="ts">
   import { tick } from "svelte";
+  import { primaryTarget, targetColor } from "../colors";
+  import { clientTraffic } from "../format";
   import {
     CONDITION_GROUPS,
     WEEKDAYS,
@@ -156,8 +158,9 @@
     type WeekdayKey,
   } from "../routingRows";
   import { store, type ProxyQuickAction } from "../stores.svelte";
-  import type { Proxy, ProxyId, RouteInbound, RoutingTable } from "../types";
+  import type { Proxy, ProxyId, ProxyTrafficSnapshot, RouteInbound, RoutingTable } from "../types";
   import RoutedSites from "./RoutedSites.svelte";
+  import RoutingPipeline from "./RoutingPipeline.svelte";
 
   interface Props {
     /** A Log drawer quick action to run once when it arrives. */
@@ -181,6 +184,44 @@
   const errors = $derived(store.proxyDraftErrors);
   const tunnels = $derived(store.tunnels.map((t) => t.profile));
   const profileGroups = $derived(buildProfileOptionGroups(tunnels, proxy.profiles));
+  const snapshot = $derived(store.selectedProxy?.snapshot ?? null);
+  const profileCounters = $derived(snapshot?.profile_counters ?? {});
+  const ruleCounters = $derived(snapshot?.rule_counters ?? {});
+
+  /** Finds a rule's live counter by name or positional label (`[routing] rule #N`, `#N`, etc.). */
+  function counterForRule(rule: RoutingRule, index: number): ProxyTrafficSnapshot | null {
+    const keys: string[] = [];
+    if (rule.name && rule.name.trim() !== "") keys.push(rule.name.trim());
+    keys.push(
+      `${tableWire} rule #${index + 1}`,
+      `#${index + 1}`,
+      `rule #${index + 1}`,
+      `rule ${index + 1}`,
+      `rule-${index + 1}`,
+      `${index + 1}`,
+    );
+    for (const k of keys) {
+      if (k in ruleCounters) return ruleCounters[k] ?? null;
+    }
+    return null;
+  }
+
+  const defaultCounter = $derived.by<ProxyTrafficSnapshot | null>(() => {
+    for (const k of [`${tableWire} default`, "default", "Default"]) {
+      if (k in ruleCounters) return ruleCounters[k] ?? null;
+    }
+    return null;
+  });
+
+  const showHitsCol = $derived(running || Object.keys(ruleCounters).length > 0);
+  const maxRuleHits = $derived.by(() => {
+    let max = defaultCounter?.hits ?? 0;
+    for (let i = 0; i < rules.length; i += 1) {
+      const h = counterForRule(rules[i]!, i)?.hits ?? 0;
+      if (h > max) max = h;
+    }
+    return Math.max(1, max);
+  });
 
   const TABLES: { value: RoutingTableKey; label: string; wire: string }[] = [
     { value: "unified", label: "Unified", wire: "[routing]" },
@@ -537,25 +578,28 @@
 
 {#snippet profileSelect(value: string, ariaLabel: string, onChange: (value: string) => void, invalid = false)}
   {@const known = isKnownProfileOption(value, profileGroups)}
-  <select
-    class="profile-select"
-    class:bad-select={invalid || !known}
-    aria-label={ariaLabel}
-    aria-invalid={invalid || !known}
-    {value}
-    onchange={(e) => onChange(e.currentTarget.value)}
-  >
-    {#if !known}
-      <option value={value} disabled>{formatTargetLabel(value, tunnels, proxy.profiles)}</option>
-    {/if}
-    {#each profileGroups as group (group.label)}
-      <optgroup label={group.label}>
-        {#each group.options as opt (opt.value)}
-          <option value={opt.value}>{opt.label}</option>
-        {/each}
-      </optgroup>
-    {/each}
-  </select>
+  <div class="profile-select-wrap">
+    <span class="swatch" style:background={targetColor(value, proxy.profiles)} aria-hidden="true"></span>
+    <select
+      class="profile-select"
+      class:bad-select={invalid || !known}
+      aria-label={ariaLabel}
+      aria-invalid={invalid || !known}
+      {value}
+      onchange={(e) => onChange(e.currentTarget.value)}
+    >
+      {#if !known}
+        <option value={value} disabled>{formatTargetLabel(value, tunnels, proxy.profiles)}</option>
+      {/if}
+      {#each profileGroups as group (group.label)}
+        <optgroup label={group.label}>
+          {#each group.options as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </optgroup>
+      {/each}
+    </select>
+  </div>
 {/snippet}
 
 {#snippet targetPicker(label: string, names: string[], onChange: (names: string[]) => void, error?: string)}
@@ -599,6 +643,8 @@
     {#if error}<span class="field-error">{error}</span>{/if}
   </div>
 {/snippet}
+
+<RoutingPipeline {proxy} {tunnels} {profileCounters} routeTest={result} {running} />
 
 <section class="card" aria-labelledby={`${uid}-rules`}>
   <div class="card-head">
@@ -659,6 +705,9 @@
             <th class="col-type">Condition type</th>
             <th class="col-details">Condition details</th>
             <th class="col-profile">Profile</th>
+            {#if showHitsCol}
+              <th class="col-hits">Hits</th>
+            {/if}
             {#if showMitmBypass}
               <th
                 class="col-mitm-bypass"
@@ -892,6 +941,28 @@
                   )}
                 {/if}
               </td>
+              {#if showHitsCol}
+                {@const counter = counterForRule(rule, index)}
+                {@const hits = counter?.hits ?? 0}
+                {@const barColor = targetColor(primaryTarget(rule.target), proxy.profiles)}
+                <td class="col-hits">
+                  <div
+                    class="hit-bar-bg"
+                    title={counter
+                      ? `${counter.active} active · ${hits} hits · ↓${clientTraffic(counter).down} ↑${clientTraffic(counter).up}`
+                      : "0 hits"}
+                  >
+                    {#if hits > 0}
+                      <div
+                        class="hit-bar-fill"
+                        style:width={`${Math.max(8, Math.round((hits / maxRuleHits) * 100))}%`}
+                        style:background={barColor}
+                      ></div>
+                    {/if}
+                    <span class="hit-bar-val num" class:muted={hits === 0}>{hits.toLocaleString()}</span>
+                  </div>
+                </td>
+              {/if}
               {#if showMitmBypass}
                 {@const urlRule = isUrlConditionKind(kind) || usesUrl(rule)}
                 <td class="col-mitm-bypass">
@@ -960,6 +1031,27 @@
                   )}
                 {/if}
               </td>
+              {#if showHitsCol}
+                {@const hits = defaultCounter?.hits ?? 0}
+                {@const barColor = targetColor(primaryTarget(defaultChain), proxy.profiles)}
+                <td class="col-hits">
+                  <div
+                    class="hit-bar-bg"
+                    title={defaultCounter
+                      ? `${defaultCounter.active} active · ${hits} hits · ↓${clientTraffic(defaultCounter).down} ↑${clientTraffic(defaultCounter).up}`
+                      : "Default rule hits"}
+                  >
+                    {#if hits > 0}
+                      <div
+                        class="hit-bar-fill"
+                        style:width={`${Math.max(8, Math.round((hits / maxRuleHits) * 100))}%`}
+                        style:background={barColor}
+                      ></div>
+                    {/if}
+                    <span class="hit-bar-val num" class:muted={hits === 0}>{hits.toLocaleString()}</span>
+                  </div>
+                </td>
+              {/if}
               {#if showMitmBypass}
                 <td class="col-mitm-bypass" aria-hidden="true"></td>
               {/if}
@@ -1197,10 +1289,46 @@
     min-width: 220px;
   }
   .col-profile {
-    width: 210px;
+    width: 215px;
+  }
+  .profile-select-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .col-profile .profile-select {
+    flex: 1;
+    min-width: 0;
     width: 100%;
+  }
+  .col-hits {
+    width: 96px;
+    text-align: right;
+  }
+  .hit-bar-bg {
+    position: relative;
+    height: 22px;
+    border-radius: 5px;
+    background: var(--inset);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0 7px;
+  }
+  .hit-bar-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 5px;
+    opacity: 0.24;
+    transition: width 0.25s ease;
+  }
+  .hit-bar-val {
+    position: relative;
+    font-size: 11.5px;
+    font-weight: 600;
   }
   .routing-table th.col-mitm-bypass,
   .routing-table td.col-mitm-bypass {

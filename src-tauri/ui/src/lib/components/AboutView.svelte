@@ -1,6 +1,7 @@
 <script lang="ts">
   import { errorMessage, openExternal } from "../api";
   import { releaseNotesUrl, releaseStage } from "../version";
+  import BrandLogo from "./BrandLogo.svelte";
 
   /** The release tag's version, such as `0.2.0-beta.6`, or `0.2.0-dev` for a local build. */
   const VERSION = __APP_VERSION__;
@@ -52,11 +53,7 @@
 <main class="content">
   <div class="about">
     <header class="about-hero">
-      <svg class="about-logo" viewBox="0 0 64 64" width="72" height="72" aria-hidden="true">
-        <circle cx="32" cy="32" r="30" fill="#2563eb" />
-        <rect x="2" y="29" width="60" height="6" fill="#fff" />
-        <circle cx="32" cy="32" r="11" fill="none" stroke="#fff" stroke-width="6" />
-      </svg>
+      <BrandLogo class="about-logo" size={72} />
       <div>
         <h1>
           RustyConduit
@@ -118,7 +115,7 @@
     gap: 16px;
     padding: 4px 0 8px;
   }
-  .about-logo {
+  .about-hero :global(.about-logo) {
     flex: none;
   }
   .about-hero h1 {

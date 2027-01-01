@@ -85,6 +85,7 @@
   import FiltersTab from "./FiltersTab.svelte";
   import ForwardProxyTab from "./ForwardProxyTab.svelte";
   import HopEditor from "./HopEditor.svelte";
+  import Icon, { type IconName } from "./Icon.svelte";
   import JumpChainBuilder, { provideChainEditor, type ChainEditor } from "./JumpChainBuilder.svelte";
   import KeepaliveTab from "./KeepaliveTab.svelte";
   import LoggingAdvancedTab from "./LoggingAdvancedTab.svelte";
@@ -93,17 +94,18 @@
   import PortForwardsTab from "./PortForwardsTab.svelte";
   import ReverseProxyTab from "./ReverseProxyTab.svelte";
   import SocksBlockWebCard from "./SocksBlockWebCard.svelte";
+  import TrafficSparkline from "./TrafficSparkline.svelte";
 
   type TabId = "connection" | "proxy" | "ports" | "filters" | "mitm" | "keepalive" | "advanced";
 
-  const ALL_TABS: readonly { id: TabId; label: string; title: string }[] = [
-    { id: "connection", label: "Connection", title: "Connection & jump chain" },
-    { id: "proxy", label: "Proxy", title: "Forward & reverse (-R) proxy" },
-    { id: "ports", label: "Ports", title: "Port forwards (-L / -R)" },
-    { id: "filters", label: "Filters", title: "Destination filters" },
-    { id: "mitm", label: "MITM", title: "HTTPS MITM (tunnel Forward listener only)" },
-    { id: "keepalive", label: "Keepalive", title: "Keepalive, reconnect & start mode" },
-    { id: "advanced", label: "Advanced", title: "Logging & advanced" },
+  const ALL_TABS: readonly { id: TabId; label: string; title: string; icon: IconName }[] = [
+    { id: "connection", label: "Connection", title: "Connection & jump chain", icon: "tunnel" },
+    { id: "proxy", label: "Proxy", title: "Forward & reverse (-R) proxy", icon: "listeners" },
+    { id: "ports", label: "Ports", title: "Port forwards (-L / -R)", icon: "ports" },
+    { id: "filters", label: "Filters", title: "Destination filters", icon: "shield" },
+    { id: "mitm", label: "MITM", title: "HTTPS MITM (tunnel Forward listener only)", icon: "lock" },
+    { id: "keepalive", label: "Keepalive", title: "Keepalive, reconnect & start mode", icon: "keepalive" },
+    { id: "advanced", label: "Advanced", title: "Logging & advanced", icon: "sliders" },
   ];
 
   const uid = $props.id();
@@ -150,6 +152,9 @@
   const isNew = $derived(store.selectedTunnelId === NEW_SESSION_ID);
   const canRun = $derived(!!saved && !store.tunnelDirty);
   const usedBy = $derived(saved?.used_by ?? []);
+  const rates = $derived(saved ? store.tunnelRates(saved.profile.id) : []);
+  const connected = $derived(runtime?.state.state === "connected");
+  const pillTone = $derived(status ? (status.tone === "ok" ? "ssh" : status.tone) : "idle");
 
   let selectedHopId = $state<string | null>(null);
   let testing = $state(false);
@@ -291,109 +296,149 @@
   }
 </script>
 
-<header class="header-bar">
-  <input
-    class="title-input"
-    aria-label="Tunnel name"
-    placeholder="Tunnel name"
-    value={tunnel.name}
-    oninput={(e) => {
-      const name = e.currentTarget.value;
-      store.updateTunnelDraft((t) => ({ ...t, name }));
-    }}
-  />
-  {#if status}
-    <span class="pill {status.tone}" role="status">
-      <span aria-hidden="true">{status.glyph}</span>
-      {status.label}
-    </span>
-  {:else if isNew}
-    <span class="pill idle">Not saved</span>
-  {/if}
-  {#if saved && !saved.profile.enabled}
-    <span class="pill idle" title="Not included in Start All or autostart">Disabled</span>
-  {/if}
-  <span class="pill idle" title="Start mode">{startModeLabel}</span>
-
-  <dl class="stats" aria-label="Live statistics">
-    <div><dt>Conns</dt><dd>{runtime?.stats.active_connections ?? 0}</dd></div>
-    <div><dt>In</dt><dd>{formatBytes(runtime?.stats.bytes_received ?? 0)}</dd></div>
-    <div><dt>Out</dt><dd>{formatBytes(runtime?.stats.bytes_sent ?? 0)}</dd></div>
-    <div><dt>Up</dt><dd>{formatUptime(runtime?.stats.uptime_secs ?? 0)}</dd></div>
-  </dl>
-
-  <div class="header-actions">
-    <button
-      disabled={!canRun || testing}
-      title={store.tunnelDirty ? "Save your changes first" : undefined}
-      onclick={testChain}
-    >
-      {testing ? "Testing…" : "Test Chain"}
-    </button>
-    {#if store.tunnelDirty}
-      <button disabled={store.savingTunnel} onclick={() => store.discardTunnelDraft()}>Discard</button>
+<div class="editor-header">
+  <header class="header-bar">
+    <input
+      class="title-input"
+      aria-label="Tunnel name"
+      placeholder="Tunnel name"
+      value={tunnel.name}
+      oninput={(e) => {
+        const name = e.currentTarget.value;
+        store.updateTunnelDraft((t) => ({ ...t, name }));
+      }}
+    />
+    {#if status}
+      <span class="pill {pillTone}" role="status">
+        <span class="status-dot {pillTone}" aria-hidden="true"></span>
+        {status.label}
+      </span>
+    {:else if isNew}
+      <span class="pill idle">Not saved</span>
     {/if}
-    <button
-      disabled={!store.tunnelDirty || store.savingTunnel || !store.tunnelDraftValid}
-      title={store.tunnelDirty && !store.tunnelDraftValid
-        ? "Fix the highlighted fields first"
-        : restartOnSave
-          ? "Saves and restarts the tunnel so all changes take effect immediately"
-          : undefined}
-      onclick={() => store.saveTunnel(restartOnSave)}
-    >
-      {store.savingTunnel ? "Saving…" : restartOnSave ? "Save & Restart" : "Save"}
-    </button>
-    {#if saved}
-      <button onclick={() => store.openLogsFor(saved.profile.id)}>Logs</button>
-      {#if active}
-        <button onclick={() => store.restartTunnel(saved.profile.id)}>Restart</button>
-        <button class="danger" onclick={() => store.stopTunnel(saved.profile.id)}>Stop</button>
-      {:else}
-        <button
-          class="primary"
-          disabled={!canRun}
-          title={store.tunnelDirty ? "Save your changes first" : undefined}
-          onclick={() => store.startTunnel(saved.profile.id)}
-        >
-          Start
-        </button>
+    {#if saved && !saved.profile.enabled}
+      <span class="pill idle" title="Not included in Start All or autostart">Disabled</span>
+    {/if}
+    <span class="pill idle" title="Start mode">{startModeLabel}</span>
+    <span class="pill idle">{tunnel.engine === "OpenSsh" ? "OpenSSH" : "Rust SSH"}</span>
+
+    <div class="header-actions">
+      <button
+        disabled={!canRun || testing}
+        title={store.tunnelDirty ? "Save your changes first" : undefined}
+        onclick={testChain}
+      >
+        <Icon name="activity" size={14} />
+        {testing ? "Testing…" : "Test Chain"}
+      </button>
+      {#if store.tunnelDirty}
+        <button disabled={store.savingTunnel} onclick={() => store.discardTunnelDraft()}>Discard</button>
       {/if}
+      <button
+        disabled={!store.tunnelDirty || store.savingTunnel || !store.tunnelDraftValid}
+        title={store.tunnelDirty && !store.tunnelDraftValid
+          ? "Fix the highlighted fields first"
+          : restartOnSave
+            ? "Saves and restarts the tunnel so all changes take effect immediately"
+            : undefined}
+        onclick={() => store.saveTunnel(restartOnSave)}
+      >
+        <Icon name="save" size={13} />
+        {store.savingTunnel ? "Saving…" : restartOnSave ? "Save & Restart" : "Save"}
+      </button>
+      {#if saved}
+        <button onclick={() => store.openLogsFor(saved.profile.id)}>
+          <Icon name="logs" size={13} />
+          Logs
+        </button>
+        {#if active}
+          <button onclick={() => store.restartTunnel(saved.profile.id)}>
+            <Icon name="refresh" size={13} />
+            Restart
+          </button>
+          <button class="danger" onclick={() => store.stopTunnel(saved.profile.id)}>
+            <Icon name="stop" size={11} />
+            Stop
+          </button>
+        {:else}
+          <button
+            class="primary"
+            disabled={!canRun}
+            title={store.tunnelDirty ? "Save your changes first" : undefined}
+            onclick={() => store.startTunnel(saved.profile.id)}
+          >
+            <Icon name="play" size={11} />
+            Start
+          </button>
+        {/if}
+      {/if}
+    </div>
+  </header>
+
+  <div class="telemetry-strip">
+    {#if connected || rates.length > 1}
+      <TrafficSparkline
+        samples={rates}
+        width={136}
+        height={30}
+        downColor="var(--ssh)"
+        upColor="var(--accent)"
+        label={`Throughput for ${tunnel.name}`}
+      />
     {/if}
+
+    <dl class="stats" aria-label="Live statistics">
+      <div><dt>Conns</dt><dd>{runtime?.stats.active_connections ?? 0}</dd></div>
+      <div><dt>In</dt><dd>{formatBytes(runtime?.stats.bytes_received ?? 0)}</dd></div>
+      <div><dt>Out</dt><dd>{formatBytes(runtime?.stats.bytes_sent ?? 0)}</dd></div>
+      <div><dt>Up</dt><dd>{formatUptime(runtime?.stats.uptime_secs ?? 0)}</dd></div>
+    </dl>
+
+    <div class="used-by-strip" aria-labelledby={`${uid}-used-by`}>
+      <span id={`${uid}-used-by`} class="used-by-label">Used by</span>
+      {#if usedBy.length === 0}
+        <span class="muted used-by-empty">
+          No Proxy routes through this tunnel yet.{tunnel.start_mode === "linked" ? " Runs while a Proxy holds it." : ""}
+        </span>
+      {:else}
+        <ul class="used-by-list">
+          {#each usedBy as ref (ref.id)}
+            <li>
+              <button type="button" class="used-by-chip" onclick={() => store.selectProxy(ref.id)}>
+                <Icon name="routing" size={12} />
+                {ref.name}
+              </button>
+            </li>
+          {/each}
+        </ul>
+        {#if runtime && runtime.linked_holders > 0}
+          <span class="pill ssh num">
+            {runtime.linked_holders} holding
+          </span>
+        {/if}
+      {/if}
+    </div>
   </div>
-</header>
+</div>
 
 <main class="content">
   <div class="session-editor">
     {#if reason}<p class="reason" role="alert">{reason}</p>{/if}
     {#if errors.name}<p class="field-error">{errors.name}</p>{/if}
 
-    <section class="used-by" aria-labelledby={`${uid}-used-by`}>
-      <h2 id={`${uid}-used-by`}>Used by</h2>
-      {#if usedBy.length === 0}
-        <p class="muted">
-          No Proxy routes through this tunnel yet.
-          {tunnel.start_mode === "linked" ? "A Linked tunnel only runs while a Proxy that uses it runs." : ""}
-        </p>
-      {:else}
-        <ul class="plain-list used-by-list">
-          {#each usedBy as ref (ref.id)}
-            <li><button class="link-button" onclick={() => store.selectProxy(ref.id)}>{ref.name}</button></li>
-          {/each}
-        </ul>
-        {#if runtime}
-          <small class="muted">{runtime.linked_holders} running {runtime.linked_holders === 1 ? "Proxy holds" : "Proxies hold"} it open.</small>
-        {/if}
-      {/if}
-    </section>
-
     <div class="tab-list" role="tablist" aria-label="Tunnel settings">
       {#each tabs as tab, index (tab.id)}
         {@const count = errorCounts[tab.id] ?? 0}
+        {@const meta =
+          tab.id === "connection" && tunnel.hops.length > 0
+            ? `${tunnel.hops.length}`
+            : tab.id === "ports" && tunnel.port_forwards.length > 0
+              ? `${tunnel.port_forwards.length}`
+              : null}
         <button
           bind:this={tabButtons[tab.id]}
           type="button"
-          class="tab"
+          class="tab ssh-tab"
           class:active={activeTab === tab.id}
           role="tab"
           id={tabId(tab.id)}
@@ -404,7 +449,11 @@
           onkeydown={(e) => onTabKeydown(e, index)}
           title={tab.title}
         >
+          <Icon name={tab.icon} size={14} />
           {tab.label}
+          {#if meta && count === 0}
+            <span class="tab-count">{meta}</span>
+          {/if}
           {#if count > 0}
             <span class="tab-badge" aria-hidden="true">{count}</span>
             <span class="sr-only">, {count} {count === 1 ? "error" : "errors"}</span>
@@ -541,19 +590,37 @@
 {/if}
 
 <style>
-  .used-by {
-    margin-bottom: 0.75rem;
+  .used-by-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin-left: auto;
   }
-  .used-by h2 {
-    font-size: 0.95rem;
-    margin: 0 0 0.25rem;
+  .used-by-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--subtle);
+  }
+  .used-by-empty {
+    font-size: 11.5px;
   }
   .used-by-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.5rem;
+    gap: 5px;
     margin: 0;
-    padding-left: 0;
+    padding: 0;
     list-style: none;
+  }
+  .used-by-chip {
+    min-height: 24px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--surface);
+    border-color: var(--border);
+    font-size: 11.5px;
   }
 </style>

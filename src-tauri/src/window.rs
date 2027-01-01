@@ -266,9 +266,10 @@ fn set_dock_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
 #[cfg(not(target_os = "macos"))]
 fn set_dock_visible<R: Runtime>(_app: &AppHandle<R>, _visible: bool) {}
 
-/// Starting and minimum logical size of the Manage Window. The window can resize freely,
-/// maximize, and enter fullscreen in both dimensions so the sidebar and wide forms can expand.
-const MANAGE_WINDOW_SIZE: (f64, f64) = (1100.0, 720.0);
+/// Starting and minimum logical size of the Manage Window. Sized so all seven Proxy tabs and
+/// the four Overview KPI cards stay on a single row without wrapping; the window can still
+/// resize wider, maximize, and enter fullscreen in both dimensions.
+const MANAGE_WINDOW_SIZE: (f64, f64) = (1220.0, 760.0);
 
 /// Focuses the Manage Window, creating it if needed. Do not call from a synchronous command,
 /// where creating a window can deadlock on Windows.

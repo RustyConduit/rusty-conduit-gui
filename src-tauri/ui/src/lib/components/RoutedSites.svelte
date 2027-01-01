@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "../api";
+  import { primaryTarget, targetColor } from "../colors";
   import { formatTargetLabel, ruleLabelText } from "../routingRows";
   import { store } from "../stores.svelte";
   import type { ProxyId, RoutedHost, UpstreamProfile } from "../types";
@@ -36,7 +37,20 @@
     presentNote="This site has a rule already."
   >
     {#snippet detail(entry: RoutedHost)}
-      {ruleLabelText(entry.rule)} · {formatTargetLabel(entry.targets, tunnels, profiles)}
+      <span class="routed-detail">
+        <span>{ruleLabelText(entry.rule)}</span>
+        <span aria-hidden="true">·</span>
+        <span class="swatch" style:background={targetColor(primaryTarget(entry.targets), profiles)} aria-hidden="true"></span>
+        <span>{formatTargetLabel(entry.targets, tunnels, profiles)}</span>
+      </span>
     {/snippet}
   </RecentHosts>
 {/key}
+
+<style>
+  .routed-detail {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+</style>

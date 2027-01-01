@@ -6,7 +6,9 @@
   import { NEW_SESSION_ID, store, type NavView } from "../stores.svelte";
   import { THEMES, applyTheme, storeTheme, storedTheme, type Theme } from "../theme";
   import type { ProxyView, TunnelView, Usage } from "../types";
+  import BrandLogo from "./BrandLogo.svelte";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+  import Icon, { type IconName } from "./Icon.svelte";
   import ModalDialog from "./ModalDialog.svelte";
   import { proxyActive, proxyMode, proxyStatusOf } from "./ProxyEditor.svelte";
 
@@ -17,13 +19,19 @@
 
   let { onNewProxy }: Props = $props();
 
-  const NAV: { view: NavView; label: string; also?: NavView[] }[] = [
-    { view: "hosts", label: "Host Profiles" },
-    { view: "profileLibrary", label: "Profile Library" },
-    { view: "vault", label: "Vault", also: ["keys"] },
-    { view: "settings", label: "Settings" },
-    { view: "about", label: "About" },
+  const NAV: { view: NavView; label: string; icon: IconName; also?: NavView[] }[] = [
+    { view: "hosts", label: "Host Profiles", icon: "hosts" },
+    { view: "profileLibrary", label: "Profile Library", icon: "library" },
+    { view: "vault", label: "Vault", icon: "key", also: ["keys"] },
+    { view: "settings", label: "Settings", icon: "sliders" },
+    { view: "about", label: "About", icon: "about" },
   ];
+
+  const THEME_ICON: Record<Theme, IconName> = {
+    auto: "monitor",
+    dark: "moon",
+    light: "sun",
+  };
 
   let theme = $state<Theme>(storedTheme());
 
@@ -49,6 +57,10 @@
   );
   const unsavedProxy = $derived(store.proxyDrafts[NEW_SESSION_ID] ?? null);
   const unsavedTunnel = $derived(store.tunnelDrafts[NEW_SESSION_ID] ?? null);
+  const runningCount = $derived(
+    store.proxies.filter((p) => proxyActive(p.snapshot.state)).length +
+      store.tunnels.filter((t) => isActive(t.snapshot.state)).length,
+  );
 
   type Target =
     | { kind: "proxy"; view: ProxyView | null }
@@ -302,18 +314,65 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 <aside class="sidebar">
-  <div class="brand">RustyConduit</div>
+  <div class="brand">
+    <BrandLogo size={22} />
+    <span class="brand-title">RustyConduit</span>
+    <span class="brand-meta">
+      {#if runningCount > 0}
+        <span class="live-chip num" title={`${runningCount} active`}>
+          <span class="live-dot" aria-hidden="true"></span>
+          {runningCount} live
+        </span>
+      {/if}
+      {#if store.vaultKnown}
+        <button
+          type="button"
+          class="vault-icon-btn"
+          class:unlocked={store.vault.unlocked}
+          title={store.vault.unlocked ? "Vault unlocked — open Vault" : "Vault locked — click to unlock"}
+          aria-label={store.vault.unlocked ? "Vault unlocked" : "Unlock vault"}
+          onclick={() => (store.vault.unlocked ? store.navigate("vault") : store.requestUnlock())}
+        >
+          <Icon name={store.vault.unlocked ? "unlock" : "lock"} size={13} />
+        </button>
+      {/if}
+    </span>
+  </div>
 
   <div class="sidebar-tools">
-    <input type="search" placeholder="Search" aria-label="Search proxies and tunnels" bind:value={store.search} />
+    <div class="search-wrap">
+      <span class="search-icon" aria-hidden="true"><Icon name="search" size={14} /></span>
+      <input
+        type="search"
+        placeholder="Search"
+        aria-label="Search proxies and tunnels"
+        bind:value={store.search}
+      />
+    </div>
   </div>
 
   <div class="sidebar-lists">
+    <div class="overview-nav">
+      <button
+        type="button"
+        class="nav-item"
+        class:active={store.view === "overview"}
+        aria-current={store.view === "overview" ? "page" : undefined}
+        onclick={() => store.navigate("overview")}
+      >
+        <Icon name="topology" size={15} />
+        <span class="session-name">Overview &amp; Topology</span>
+      </button>
+    </div>
+
     <section aria-labelledby="sidebar-proxies">
       <div class="list-head">
         <h2 id="sidebar-proxies">Proxies</h2>
         <span class="list-actions">
-          <button class="primary small" onclick={onNewProxy}>+ New Proxy</button>
+          <button class="primary small" onclick={onNewProxy}>
+            <Icon name="plus" size={12} />
+            New Proxy
+          </button>
         </span>
       </div>
       <ul class="session-list" aria-label="Proxies" bind:this={proxyList}>
@@ -326,7 +385,7 @@
               onclick={() => store.selectProxy(NEW_SESSION_ID)}
               oncontextmenu={(e) => openMenu(e, { kind: "proxy", view: null })}
             >
-              <span class="glyph idle" aria-hidden="true">○</span>
+              <span class="status-dot idle" aria-hidden="true"></span>
               <span class="session-name">{unsavedProxy.name || "Untitled"}</span>
               <span class="session-tag">unsaved</span>
             </button>
@@ -358,7 +417,7 @@
               onkeydown={(e) => onRowKeydown(e, "proxy", proxy.profile.id)}
               oncontextmenu={(e) => openMenu(e, { kind: "proxy", view: proxy })}
             >
-              <span class="glyph {status.tone}" aria-hidden="true">{status.glyph}</span>
+              <span class="status-dot {status.tone}" aria-hidden="true"></span>
               <span class="session-name">{proxy.profile.name}</span>
               <span
                 class="mode-pill"
@@ -380,19 +439,22 @@
     <section aria-labelledby="sidebar-tunnels">
       <div class="list-head">
         <h2 id="sidebar-tunnels">Tunnels</h2>
-        <button class="small" onclick={() => store.newTunnel()}>+ New Tunnel</button>
+        <button class="small" onclick={() => store.newTunnel()}>
+          <Icon name="plus" size={12} />
+          New Tunnel
+        </button>
       </div>
       <ul class="session-list" aria-label="Tunnels" bind:this={tunnelList}>
         {#if unsavedTunnel}
           <li>
             <button
-              class="session-row"
+              class="session-row tunnel-row"
               class:active={store.selectedTunnelId === NEW_SESSION_ID && store.view === "tunnel"}
               aria-haspopup="menu"
               onclick={() => store.selectTunnel(NEW_SESSION_ID)}
               oncontextmenu={(e) => openMenu(e, { kind: "tunnel", view: null })}
             >
-              <span class="glyph idle" aria-hidden="true">○</span>
+              <span class="status-dot idle" aria-hidden="true"></span>
               <span class="session-name">{unsavedTunnel.name || "Untitled"}</span>
               <span class="session-tag">unsaved</span>
             </button>
@@ -400,13 +462,14 @@
         {/if}
         {#each tunnels as tunnel, index (tunnel.profile.id)}
           {@const status = statusOf(tunnel.snapshot.state)}
+          {@const dotTone = status.tone === "ok" ? "ssh" : status.tone}
           {@const startMode = tunnel.profile.start_mode === "linked" ? "Linked" : tunnel.profile.start_mode.manual.autostart ? "Auto" : "Manual"}
           {@const isDragging = drag?.active && drag.kind === "tunnel" && drag.from === index}
           {@const dropBefore = drag?.active && drag.kind === "tunnel" && drag.over === index && drag.from > index}
           {@const dropAfter = drag?.active && drag.kind === "tunnel" && drag.over === index && drag.from < index}
           <li>
             <button
-              class="session-row"
+              class="session-row tunnel-row"
               class:active={store.selectedTunnelId === tunnel.profile.id && store.view === "tunnel"}
               class:disabled-session={!tunnel.profile.enabled}
               class:dragging={isDragging}
@@ -424,7 +487,7 @@
               onkeydown={(e) => onRowKeydown(e, "tunnel", tunnel.profile.id)}
               oncontextmenu={(e) => openMenu(e, { kind: "tunnel", view: tunnel })}
             >
-              <span class="glyph {status.tone}" aria-hidden="true">{status.glyph}</span>
+              <span class="status-dot {dotTone}" aria-hidden="true"></span>
               <span class="session-name">{tunnel.profile.name}</span>
               <span class="mode-pill" title={startMode === "Linked" ? "Runs while a Proxy uses it" : startMode === "Auto" ? "Starts with the app" : "Started by hand"}>{startMode}</span>
               {#if !tunnel.profile.enabled}<span class="session-tag">disabled</span>{/if}
@@ -450,21 +513,27 @@
         aria-current={viewActive(item) ? "page" : undefined}
         onclick={() => store.navigate(item.view)}
       >
-        {item.label}
+        <Icon name={item.icon} size={15} />
+        <span class="session-name">{item.label}</span>
       </button>
     {/each}
   </nav>
-  <div class="segmented theme-switch" role="group" aria-label="Theme">
-    {#each THEMES as option (option.value)}
-      <button
-        type="button"
-        aria-pressed={theme === option.value}
-        title={option.value === "auto" ? "Follow the system theme" : `Always use the ${option.value} theme`}
-        onclick={() => setTheme(option.value)}
-      >
-        {option.label}
-      </button>
-    {/each}
+
+  <div class="theme-bar">
+    <span class="theme-label">Theme</span>
+    <div class="segmented theme-switch" role="group" aria-label="Theme">
+      {#each THEMES as option (option.value)}
+        <button
+          type="button"
+          aria-pressed={theme === option.value}
+          aria-label={option.label}
+          title={option.value === "auto" ? "Follow the system theme" : `Always use the ${option.value} theme`}
+          onclick={() => setTheme(option.value)}
+        >
+          <Icon name={THEME_ICON[option.value]} size={13} />
+        </button>
+      {/each}
+    </div>
   </div>
 </aside>
 
@@ -526,6 +595,70 @@
 {/if}
 
 <style>
+  .brand-title {
+    min-width: 0;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-meta {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .live-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--ok-soft);
+    color: var(--ok);
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+  .vault-icon-btn {
+    min-height: 24px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--busy);
+  }
+  .vault-icon-btn.unlocked {
+    color: var(--ok);
+  }
+  .search-wrap {
+    position: relative;
+  }
+  .search-icon {
+    position: absolute;
+    left: 9px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--subtle);
+    pointer-events: none;
+    display: inline-flex;
+  }
+  .search-wrap input {
+    padding-left: 29px;
+  }
+  .overview-nav {
+    display: flex;
+    flex-direction: column;
+  }
   .sidebar-lists {
     display: flex;
     flex-direction: column;
@@ -539,6 +672,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    padding: 0 4px;
     margin-bottom: 4px;
   }
   .list-actions {
@@ -546,28 +680,36 @@
     gap: 4px;
   }
   .list-head h2 {
-    font-size: 12px;
+    font-size: 10.5px;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--muted);
+    letter-spacing: 0.07em;
+    color: var(--subtle);
     margin: 0;
   }
   .small {
-    font-size: 12px;
+    min-height: 24px;
+    font-size: 11.5px;
     padding: 2px 8px;
   }
   .mode-pill {
     margin-left: auto;
     padding: 0 6px;
+    background: var(--surface-2);
     border: 1px solid var(--border);
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--muted);
     white-space: nowrap;
   }
+  .session-row.active .mode-pill {
+    background: var(--inset);
+  }
   .mode-pill.override {
-    border-color: currentColor;
-    color: var(--warn, inherit);
+    border-color: transparent;
+    background: var(--busy-soft);
+    color: var(--busy);
+    font-weight: 600;
   }
   .session-row.dragging {
     opacity: 0.45;
@@ -583,5 +725,24 @@
   .bottom-nav {
     border-top: 1px solid var(--border);
     padding-top: 8px;
+  }
+  .theme-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 0;
+    gap: 8px;
+  }
+  .theme-label {
+    font-size: 11px;
+    color: var(--subtle);
+  }
+  .theme-switch {
+    padding: 2px;
+  }
+  .theme-switch button {
+    min-height: 22px;
+    width: 28px;
+    padding: 0;
   }
 </style>

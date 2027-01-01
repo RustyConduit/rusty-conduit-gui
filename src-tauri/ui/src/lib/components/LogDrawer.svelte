@@ -1,20 +1,24 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, errorMessage } from "../api";
+  import { targetColor } from "../colors";
   import {
     appendBounded,
     clientTraffic,
     formatDateTime,
+    formatTime,
     logLevel,
     passesLevel,
     stripLeadingTimestamp,
     type LogFilter,
     type LogLevel,
   } from "../format";
+  import { formatTargetLabel, ruleLabelText } from "../routingRows";
   import { store, type LogTarget } from "../stores.svelte";
   import type { AccessRecordView, LogLine } from "../types";
+  import Icon from "./Icon.svelte";
 
-  const ROW_HEIGHT = 20;
+  const ROW_HEIGHT = 24;
   const OVERSCAN = 10;
   const POLL_MS = 1_000;
   /** The runtime keeps this many lines and records per target, so the view keeps as many. */
@@ -122,9 +126,13 @@
   });
   const targetKey = $derived(target ? `${target.kind}:${target.id}` : null);
   const isProxy = $derived(target?.kind === "proxy");
+  const targetProxy = $derived(
+    target?.kind === "proxy" ? (store.proxies.find((p) => p.profile.id === target.id)?.profile ?? null) : null,
+  );
+  const tunnels = $derived(store.tunnels.map((t) => t.profile));
   const targetName = $derived.by(() => {
     if (!target) return null;
-    if (target.kind === "proxy") return store.proxies.find((p) => p.profile.id === target.id)?.profile.name ?? null;
+    if (target.kind === "proxy") return targetProxy?.name ?? null;
     if (target.kind === "tunnel") return store.tunnels.find((t) => t.profile.id === target.id)?.profile.name ?? null;
   });
 
@@ -138,6 +146,38 @@
     if (!Number.isFinite(code) && !["succeeded", "ok", "success"].includes(record.status.toLowerCase())) return "warn";
     return "info";
   };
+
+  function statusTone(record: AccessRecordView): "ok" | "accent" | "busy" | "alert" {
+    const code = Number(record.status);
+    if (Number.isFinite(code)) {
+      if (code >= 500) return "alert";
+      if (code >= 400) return "busy";
+      if (code >= 300) return "accent";
+      return "ok";
+    }
+    const lower = record.status.toLowerCase();
+    if (["succeeded", "ok", "success"].includes(lower)) return "ok";
+    if (lower.includes("block") || lower.includes("refus") || lower.includes("deny")) return "busy";
+    return "alert";
+  }
+
+  function statusShort(status: string): string {
+    const lower = status.toLowerCase();
+    if (lower === "succeeded" || lower === "success") return "OK";
+    return status.length > 7 ? status.slice(0, 7) : status;
+  }
+
+  /** Logarithmic 0..100 width for the micro latency bar (1ms -> 8%, 1000ms+ -> 100%). */
+  function durationPct(ms: number): number {
+    if (ms <= 0) return 4;
+    return Math.min(100, Math.max(6, Math.round((Math.log10(ms + 1) / 3) * 100)));
+  }
+
+  function durationColor(ms: number): string {
+    if (ms >= 500) return "var(--alert)";
+    if (ms >= 150) return "var(--busy)";
+    return "var(--ok)";
+  }
 
   const accessText = (r: AccessRecordView) => {
     const { down, up } = clientTraffic(r);
@@ -336,7 +376,9 @@
       aria-expanded={store.logsOpen}
       onclick={() => (store.logsOpen = !store.logsOpen)}
     >
-      <span aria-hidden="true">{store.logsOpen ? "▾" : "▸"}</span> Logs{#if targetName}: {targetName}{/if}
+      <Icon name={store.logsOpen ? "chevron-down" : "chevron-right"} size={14} />
+      <Icon name="logs" size={14} />
+      <span>Logs{#if targetName}: {targetName}{/if}</span>
     </button>
 
     {#if store.logsOpen}
@@ -377,6 +419,7 @@
         <input type="checkbox" bind:checked={autoscroll} /> Autoscroll
       </label>
       <button disabled={visibleRows.length === 0} onclick={copyLogs}>
+        <Icon name={copied ? "check" : "copy"} size={13} />
         {copied ? "Copied" : "Copy"}
       </button>
       <button disabled={target === null} onclick={clearLogs}>Clear</button>
@@ -402,28 +445,58 @@
         <div class="log-spacer" style:height="{visibleRows.length * ROW_HEIGHT}px">
           <div class="log-rows" style:transform="translateY({firstRow * ROW_HEIGHT}px)">
             {#each rows as row (row.key)}
-              <div class="log-row {row.level}" style:height="{ROW_HEIGHT}px">
-                <span class="log-time">{formatDateTime(row.time)}</span>
-                {#if row.type === "text"}
+              {#if row.type === "text"}
+                <div class="log-row {row.level}" style:height="{ROW_HEIGHT}px">
+                  <span class="log-time">{formatDateTime(row.time)}</span>
+                  <span class="lvl-tag {row.level}">{row.level.toUpperCase()}</span>
                   <span class="log-text">{row.line.text}</span>
-                {:else}
+                </div>
+              {:else}
+                {@const r = row.record}
+                {@const traffic = clientTraffic(r)}
+                {@const profColor = targetColor(r.profile || "direct", targetProxy?.profiles ?? [])}
+                {@const profLabel = r.profile ? formatTargetLabel(r.profile, tunnels, targetProxy?.profiles ?? []) : "-"}
+                <div class="log-row access-row {row.level}" style:height="{ROW_HEIGHT}px" title={accessText(r)}>
+                  <span class="log-time">{formatTime(row.time)}</span>
+                  <span class="proto-tag" class:socks={r.kind === "socks"}>{r.kind.toUpperCase()}</span>
+                  <span class="status-tag {statusTone(r)}">{statusShort(r.status)}</span>
+                  <span class="access-method">{r.method}</span>
+                  <span class="access-target">{r.target}</span>
+                  <span class="access-rule">{r.rule ? ruleLabelText(r.rule) : "Default"}</span>
+                  <span class="access-profile">
+                    <span class="swatch" style:background={profColor} aria-hidden="true"></span>
+                    <span class="truncate">{profLabel}</span>
+                  </span>
+                  <span class="access-mitm">
+                    {#if r.mitm}<span class="mitm-tag">MITM</span>{/if}
+                  </span>
+                  <span class="access-bytes num">↓{traffic.down} ↑{traffic.up}</span>
+                  <span class="access-dur num">
+                    <span class="dur-bar" aria-hidden="true">
+                      <span
+                        class="dur-fill"
+                        style:width={`${durationPct(r.duration_ms)}%`}
+                        style:background={durationColor(r.duration_ms)}
+                      ></span>
+                    </span>
+                    <span class="dur-ms">{r.duration_ms}ms</span>
+                  </span>
                   {#if SHOW_INLINE_LOG_ACTIONS}
                     <span class="log-actions">
                       <button
                         type="button"
-                        title={`Open the Route Tester with ${row.record.target}`}
-                        onclick={() => quickAction("test_route", row.record)}
+                        title={`Open the Route Tester with ${r.target}`}
+                        onclick={() => quickAction("test_route", r)}
                       >Test route</button>
                       <button
                         type="button"
-                        title={`Add a routing rule for ${row.record.target}`}
-                        onclick={() => quickAction("create_rule", row.record)}
+                        title={`Add a routing rule for ${r.target}`}
+                        onclick={() => quickAction("create_rule", r)}
                       >Create rule for this host…</button>
                     </span>
                   {/if}
-                  <span class="log-text">{accessText(row.record)}</span>
-                {/if}
-              </div>
+                </div>
+              {/if}
             {/each}
           </div>
         </div>
@@ -433,6 +506,148 @@
 </section>
 
 <style>
+  .lvl-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 0 5px;
+    line-height: 16px;
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+  .lvl-tag.error {
+    background: var(--alert-soft);
+    color: var(--alert);
+  }
+  .lvl-tag.warn {
+    background: var(--busy-soft);
+    color: var(--busy);
+  }
+  .lvl-tag.info {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .access-row {
+    gap: 8px;
+  }
+  .proto-tag {
+    flex: none;
+    width: 44px;
+    text-align: center;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 16px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .proto-tag.socks {
+    background: var(--ssh-soft);
+    color: var(--ssh);
+  }
+  .status-tag {
+    flex: none;
+    min-width: 36px;
+    padding: 0 5px;
+    text-align: center;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    border-radius: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-tag.ok {
+    background: var(--ok-soft);
+    color: var(--ok);
+  }
+  .status-tag.accent {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .status-tag.busy {
+    background: var(--busy-soft);
+    color: var(--busy);
+  }
+  .status-tag.alert {
+    background: var(--alert-soft);
+    color: var(--alert);
+  }
+  .access-method {
+    flex: none;
+    width: 56px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .access-target {
+    flex: 1 1 200px;
+    min-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+  }
+  .access-rule {
+    flex: none;
+    width: 96px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .access-profile {
+    flex: none;
+    width: 120px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    overflow: hidden;
+  }
+  .access-mitm {
+    flex: none;
+    width: 38px;
+    display: inline-flex;
+    justify-content: center;
+  }
+  .mitm-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 16px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .access-bytes {
+    flex: none;
+    width: 132px;
+    text-align: right;
+    color: var(--muted);
+  }
+  .access-dur {
+    flex: none;
+    width: 88px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .dur-bar {
+    width: 34px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+    flex: none;
+  }
+  .dur-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+  }
+  .dur-ms {
+    min-width: 44px;
+    text-align: right;
+    color: var(--muted);
+  }
   .log-actions {
     display: inline-flex;
     gap: 4px;

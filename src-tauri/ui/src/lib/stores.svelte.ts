@@ -2,6 +2,7 @@
 
 import { api, errorMessage, subscribeShellEvents, subscribeV2Events } from "./api";
 import { authRefs, blankHost } from "./chain";
+import { recordSample, type RateSample, type TelemetrySeries } from "./telemetry";
 import {
   hostErrors,
   proxyErrors,
@@ -50,6 +51,7 @@ import type {
  * sections; `keys` remains until the v2 components replace the v1 ones.
  */
 export type NavView =
+  | "overview"
   | "proxy"
   | "tunnel"
   | "hosts"
@@ -229,6 +231,9 @@ class AppStore {
   blockLists = $state.raw<BlockListView[]>([]);
   /** An Update now is running. */
   updatingBlockLists = $state(false);
+  /** Rolling 2-minute throughput rate samples per Proxy and Tunnel (in-memory only). */
+  proxyTelemetry = $state.raw<Record<ProxyId, TelemetrySeries>>({});
+  tunnelTelemetry = $state.raw<Record<TunnelId, TelemetrySeries>>({});
   vault = $state.raw<VaultStatus>({ initialized: false, unlocked: false, keyring: false });
   /** False until the backend has reported the vault, so a failed load never offers "create". */
   vaultKnown = $state(false);
@@ -386,6 +391,10 @@ class AppStore {
       this.proxies = proxies;
       this.tunnels = tunnels;
       this.profileLibrary = library;
+      this.#recordTelemetry(
+        proxies.map((p) => p.snapshot),
+        tunnels.map((t) => t.snapshot),
+      );
       this.#reconcileV2Selection();
       this.hosts = hosts;
       this.presets = presets;
@@ -1293,6 +1302,42 @@ class AppStore {
       const snapshot = tunnelById.get(t.profile.id);
       return snapshot ? { ...t, snapshot } : t;
     });
+    this.#recordTelemetry(proxies, tunnels);
+  }
+
+  /** Returns the rolling throughput samples for a Proxy or Tunnel. */
+  proxyRates(id: ProxyId): readonly RateSample[] {
+    return this.proxyTelemetry[id]?.samples ?? [];
+  }
+
+  tunnelRates(id: TunnelId): readonly RateSample[] {
+    return this.tunnelTelemetry[id]?.samples ?? [];
+  }
+
+  #recordTelemetry(proxies: readonly ProxySnapshot[], tunnels: readonly TunnelSnapshot[]): void {
+    const now = Date.now();
+    const nextProxies: Record<ProxyId, TelemetrySeries> = {};
+    for (const snap of proxies) {
+      let down = 0;
+      let up = 0;
+      for (const c of Object.values(snap.profile_counters)) {
+        down += c.bytes_out;
+        up += c.bytes_in;
+      }
+      nextProxies[snap.id] = recordSample(this.proxyTelemetry[snap.id], down, up, now);
+    }
+    this.proxyTelemetry = nextProxies;
+
+    const nextTunnels: Record<TunnelId, TelemetrySeries> = {};
+    for (const snap of tunnels) {
+      nextTunnels[snap.id] = recordSample(
+        this.tunnelTelemetry[snap.id],
+        snap.stats.bytes_received,
+        snap.stats.bytes_sent,
+        now,
+      );
+    }
+    this.tunnelTelemetry = nextTunnels;
   }
 
   #reconcileV2Selection(): void {

@@ -66,6 +66,8 @@
   const id = $derived(proxyId);
   const watching = $derived(visible && !windowHidden);
   const held = $derived(hovered || focused || choosing !== null);
+  const maxCount = $derived(Math.max(1, ...(hosts ?? []).map((entry) => entry.count)));
+  const isBlockedTone = $derived(action.toLowerCase() === "allow");
   const note = $derived(
     outcome === "added" && store.proxyDirty
       ? addedNote
@@ -170,12 +172,14 @@
       onfocusout={() => (focused = false)}
     >
       {#each hosts as entry (entry.host)}
+        {@const pct = Math.max(4, Math.round((entry.count / maxCount) * 100))}
         <li>
+          <div class="freq-bar" class:blocked={isBlockedTone} style:width={`${pct}%`} aria-hidden="true"></div>
           <div class="site">
             <span class="site-text">
               <span>
                 <code>{entry.host}</code>
-                {#if entry.count > 1}<span class="muted">×{entry.count.toLocaleString()}</span>{/if}
+                {#if entry.count > 1}<span class="muted num"> ×{entry.count.toLocaleString()}</span>{/if}
               </span>
               <small class="muted">{@render detail(entry)}</small>
             </span>
@@ -221,15 +225,34 @@
     padding: 0;
     overflow-y: auto;
     list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   li {
-    padding: 6px;
-    border-top: 1px solid var(--border);
+    position: relative;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--inset);
+    overflow: hidden;
   }
-  li:first-child {
-    border-top: 0;
+  .freq-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    background: var(--accent);
+    opacity: 0.08;
+    pointer-events: none;
+    transition: width 0.25s ease;
+  }
+  .freq-bar.blocked {
+    background: var(--alert);
+    opacity: 0.1;
   }
   .site {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;

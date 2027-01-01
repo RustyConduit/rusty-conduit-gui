@@ -12,6 +12,7 @@
   import { isIpAddress, isLoopback, isPort, isProxyForward, isUpstreamOnly } from "../validate";
   import type { CardSort } from "../cardSort.svelte";
   import DragHandle from "./DragHandle.svelte";
+  import Icon from "./Icon.svelte";
   import { chainEditor } from "./JumpChainBuilder.svelte";
   import PortField from "./PortField.svelte";
   import ProxySwitch from "./ProxySwitch.svelte";
@@ -70,6 +71,13 @@
   const flag = $derived(complete && !upstreamOnly ? forwardFlag(forward) : null);
   const exposed = $derived(!upstreamOnly && isIpAddress(forward.bind) && !isLoopback(forward.bind));
   const privileged = $derived(local && isPort(forward.port) && forward.port < 1024);
+  const exitProtocol = $derived(
+    forward.proxy_protocol === "http"
+      ? "HTTP"
+      : forward.proxy_protocol === "socks5"
+        ? "SOCKS5"
+        : "TCP",
+  );
 
   /** The port to go back to when listening is turned on again. */
   let lastPort = Number.NaN;
@@ -262,23 +270,67 @@
     {/if}
 
     {#if complete && upstreamOnly}
-      <p class="forward-summary">
-        <span>
-          Proxies that route to this forward reach the proxy at
-          <code>{hostPort(forward.dest_host, forward.dest_port)}</code> as seen from {connectSide}. No port is open on this computer.
-        </span>
-      </p>
+      <div class="pf-schematic" aria-label="Upstream-only tunnel forward schematic">
+        <div class="pf-box dashed">
+          <small>Local · no port open</small>
+          <strong>App Proxies</strong>
+        </div>
+        <div class="pf-pipe ssh">
+          <span class="pf-line" aria-hidden="true"></span>
+          <Icon name="lock" size={12} />
+          <span>SSH Conduit</span>
+          <span class="pf-line" aria-hidden="true"></span>
+          <Icon name="arrow-right" size={12} />
+        </div>
+        <div class="pf-box hop">
+          <small>SSH exit</small>
+          <strong>{connectSide}</strong>
+        </div>
+        <div class="pf-pipe plain">
+          <span class="pf-line" aria-hidden="true"></span>
+          <span>{exitProtocol}</span>
+          <span class="pf-line" aria-hidden="true"></span>
+          <Icon name="arrow-right" size={12} />
+        </div>
+        <div class="pf-box">
+          <small>Destination</small>
+          <code>{hostPort(forward.dest_host, forward.dest_port)}</code>
+        </div>
+      </div>
     {:else if complete}
+      <div class="pf-schematic" class:active={running && applied && !status?.error} class:errored={!!status?.error && running && applied}>
+        <div class="pf-box">
+          <small>Listen · {listenSide}</small>
+          <code>{forward.bind}:{forward.port}</code>
+        </div>
+        <div class="pf-pipe ssh">
+          <span class="pf-line" aria-hidden="true"></span>
+          <Icon name="lock" size={12} />
+          <span>{local ? "SSH Conduit" : "Reverse SSH"}</span>
+          <span class="pf-line" aria-hidden="true"></span>
+          <Icon name="arrow-right" size={12} />
+        </div>
+        <div class="pf-box hop">
+          <small>{local ? "SSH exit" : "Local exit"}</small>
+          <strong>{connectSide}</strong>
+        </div>
+        <div class="pf-pipe plain">
+          <span class="pf-line" aria-hidden="true"></span>
+          <span>{exitProtocol}</span>
+          <span class="pf-line" aria-hidden="true"></span>
+          <Icon name="arrow-right" size={12} />
+        </div>
+        <div class="pf-box">
+          <small>Destination</small>
+          <code>{forward.dest_host.trim()}:{forward.dest_port}</code>
+        </div>
+      </div>
       <p class="forward-summary">
-        <span>
-          Connections to <code>{forward.bind}:{forward.port}</code> on {listenSide} reach
-          <code>{forward.dest_host.trim()}:{forward.dest_port}</code> as seen from {connectSide}.
-        </span>
         <span class="forward-flag">
           <button type="button" class="link-button" onclick={onSavePreset}>Save as preset</button>
           <code>{flag}</code>
           <button type="button" class="icon" title="Copy the ssh flag" aria-label="Copy the ssh flag" onclick={copyFlag}>
-            {copied ? "✓" : "⧉"}
+            <Icon name={copied ? "check" : "copy"} size={13} />
           </button>
         </span>
       </p>
@@ -313,3 +365,73 @@
     {#if checkError}<p class="muted">Could not check for port conflicts: {checkError}</p>{/if}
   </fieldset>
 </section>
+
+<style>
+  .pf-schematic {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--inset);
+    border: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .pf-schematic.active {
+    border-color: color-mix(in srgb, var(--ssh) 45%, var(--border));
+  }
+  .pf-schematic.errored {
+    border-color: color-mix(in srgb, var(--alert) 55%, var(--border));
+  }
+  .pf-box {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 5px 10px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    white-space: nowrap;
+  }
+  .pf-box.dashed {
+    border-style: dashed;
+  }
+  .pf-box.hop {
+    border-color: color-mix(in srgb, var(--ssh) 55%, var(--border));
+    background: color-mix(in srgb, var(--ssh-soft) 55%, var(--surface));
+  }
+  .pf-box small {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--subtle);
+  }
+  .pf-pipe {
+    flex: 1;
+    min-width: 84px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .pf-pipe.ssh {
+    color: var(--ssh);
+  }
+  .pf-pipe.plain {
+    color: var(--muted);
+  }
+  .pf-line {
+    flex: 1;
+    min-width: 12px;
+    height: 2px;
+  }
+  .pf-pipe.ssh .pf-line {
+    background: repeating-linear-gradient(90deg, var(--ssh) 0 6px, transparent 6px 10px);
+  }
+  .pf-pipe.plain .pf-line {
+    background: var(--border-strong);
+  }
+</style>

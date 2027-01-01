@@ -295,10 +295,63 @@ function tunnelSnapshot(t: Tunnel, state: TunnelSnapshot["state"], holders = 0):
 
 const TUNNEL_A = "a1111111-1111-4111-8111-111111111111";
 const TUNNEL_B = "a2222222-2222-4222-8222-222222222222";
+const FWD_DB = "f1111111-1111-4111-8111-111111111111";
+const FWD_SQUID = "f2222222-2222-4222-8222-222222222222";
+const FWD_DEV = "f3333333-3333-4333-8333-333333333333";
+
+const tunnelA: Tunnel = {
+  ...sampleTunnel(TUNNEL_A, "Staging bastion", "192.0.2.10"),
+  port_forwards: [
+    {
+      id: FWD_DB,
+      enabled: true,
+      direction: "local",
+      name: "Staging Postgres",
+      bind: "127.0.0.1",
+      port: 15432,
+      dest_host: "db.staging.example",
+      dest_port: 5432,
+      proxy_protocol: "none",
+    },
+    {
+      id: FWD_SQUID,
+      enabled: true,
+      direction: "local",
+      name: "Internal HTTP proxy",
+      bind: "127.0.0.1",
+      port: 0,
+      dest_host: "192.0.2.40",
+      dest_port: 3128,
+      proxy_protocol: "http",
+    },
+    {
+      id: FWD_DEV,
+      enabled: true,
+      direction: "remote",
+      name: "Local dev webhook",
+      bind: "127.0.0.1",
+      port: 8000,
+      dest_host: "localhost",
+      dest_port: 3000,
+      proxy_protocol: "none",
+    },
+  ],
+};
+
+const tunnelASnapshot: TunnelSnapshot = {
+  ...tunnelSnapshot(tunnelA, { state: "connected" }, 1),
+  stats: { active_connections: 3, total_connections: 28, bytes_sent: 73_728, bytes_received: 522_240, uptime_secs: 942 },
+  port_forwards: [
+    { id: FWD_DB, direction: "local", listen: "127.0.0.1:15432", destination: "db.staging.example:5432", error: null },
+    { id: FWD_DEV, direction: "remote", listen: "127.0.0.1:8000", destination: "localhost:3000", error: null },
+  ],
+};
+
+const tunnelB = sampleTunnel(TUNNEL_B, "Lab gateway", "198.51.100.7");
 
 let tunnels: TunnelView[] = [
-  { profile: sampleTunnel(TUNNEL_A, "Staging bastion", "192.0.2.10"), snapshot: tunnelSnapshot(sampleTunnel(TUNNEL_A, "Staging bastion", "192.0.2.10"), { state: "connected" }, 1), used_by: [] },
-  { profile: sampleTunnel(TUNNEL_B, "Lab gateway", "198.51.100.7"), snapshot: tunnelSnapshot(sampleTunnel(TUNNEL_B, "Lab gateway", "198.51.100.7"), { state: "stopped" }), used_by: [] },
+  { profile: tunnelA, snapshot: tunnelASnapshot, used_by: [{ id: "b1111111-1111-4111-8111-111111111111", name: "Work" }] },
+  { profile: tunnelB, snapshot: tunnelSnapshot(tunnelB, { state: "stopped" }), used_by: [] },
 ];
 
 function blankProxyFields(): Omit<Proxy, "id" | "name"> {
@@ -317,8 +370,14 @@ function blankProxyFields(): Omit<Proxy, "id" | "name"> {
   };
 }
 
-function upstream(name: string, kind: UpstreamProfile["kind"], host: string | null, port: number | null): UpstreamProfile {
-  return { name, kind, host, port, username: null, password: null, bypass: [], color: null };
+function upstream(
+  name: string,
+  kind: UpstreamProfile["kind"],
+  host: string | null,
+  port: number | null,
+  color: string | null = null,
+): UpstreamProfile {
+  return { name, kind, host, port, username: null, password: null, bypass: [], color };
 }
 
 const PROXY_A = "b1111111-1111-4111-8111-111111111111";
@@ -329,7 +388,7 @@ const proxyA: Proxy = {
   id: PROXY_A,
   name: "Work",
   profiles: [
-    upstream("corp", { type: "http" }, "192.0.2.80", 8080),
+    upstream("corp", { type: "http" }, "192.0.2.80", 8080, "#8b5cf6"),
   ],
   routing: {
     default: "direct",
@@ -349,7 +408,7 @@ const proxyB = withFilter(
   },
   {
     filter: { block: ["*.tracker.example"] },
-    lists: ["hagezi-pro", "hagezi-tif", "hagezi-gambling", "stevenblack"],
+    lists: ["hagezi-pro", "hagezi-tif", "stevenblack"],
   },
 );
 
@@ -369,15 +428,33 @@ function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapsh
     config_generation: generation,
     override_profile: running ? state.override_profile : null,
     restart_required: running ? state.restart_required : false,
-    profile_counters: running && p.id === PROXY_A ? { corp: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 }, direct: { active: 0, bytes_in: 1_024, bytes_out: 8_192, hits: 3 } } : {},
-    rule_counters: running && p.id === PROXY_A ? { intranet: { active: 1, bytes_in: 4_096, bytes_out: 20_480, hits: 7 } } : {},
+    profile_counters:
+      running && p.id === PROXY_A
+        ? {
+            corp: { active: 2, bytes_in: 42_496, bytes_out: 486_400, hits: 22 },
+            [`@tunnel:${TUNNEL_A}`]: { active: 1, bytes_in: 18_432, bytes_out: 214_016, hits: 11 },
+            direct: { active: 0, bytes_in: 9_216, bytes_out: 98_304, hits: 10 },
+          }
+        : running && p.id === PROXY_B
+          ? {
+              direct: { active: 1, bytes_in: 6_144, bytes_out: 64_512, hits: 18 },
+            }
+          : {},
+    rule_counters:
+      running && p.id === PROXY_A
+        ? {
+            intranet: { active: 2, bytes_in: 42_496, bytes_out: 486_400, hits: 22 },
+            staging: { active: 1, bytes_in: 18_432, bytes_out: 214_016, hits: 11 },
+            "[routing] default": { active: 0, bytes_in: 9_216, bytes_out: 98_304, hits: 10 },
+          }
+        : {},
     referenced_tunnels: tunnelIdsOf(p),
   };
 }
 
 let proxies: ProxyView[] = [
   { profile: proxyA, snapshot: proxySnapshot(proxyA, { state: "running", override_profile: null, config_generation: 1, restart_required: false }, 1) },
-  { profile: proxyB, snapshot: proxySnapshot(proxyB, { state: "stopped" }) },
+  { profile: proxyB, snapshot: proxySnapshot(proxyB, { state: "running", override_profile: null, config_generation: 1, restart_required: false }, 1) },
 ];
 
 let library: UpstreamProfile[] = [upstream("Corporate HTTP", { type: "http" }, "192.0.2.80", 8080)];
@@ -412,11 +489,10 @@ const DOWNLOAD_MS = 2_500;
 /** Sizes of the lists that the picker calls large. */
 const LARGE_LISTS: Record<string, number> = { "hagezi-tif": 871_159, "hagezi-gambling": 742_217 };
 
-/** One list downloads until Update now, one failed, and two are ready. */
+/** Two lists loaded and ready for clean demo screenshots; others download on demand. */
 const listCopies = new Map<string, ListCopy>([
-  ["hagezi-pro", { ...NO_COPY, names: 240_950, updated_at: now - 7_200, checked_at: now - 7_200 }],
-  ["hagezi-tif", { ...NO_COPY, downloading: true }],
-  ["hagezi-gambling", { ...NO_COPY, error: "Could not download: the connection timed out" }],
+  ["hagezi-pro", { ...NO_COPY, names: 240_950, updated_at: now - 1_800, checked_at: now - 1_800 }],
+  ["hagezi-tif", { ...NO_COPY, names: 871_159, updated_at: now - 1_800, checked_at: now - 1_800 }],
   ["stevenblack", { ...NO_COPY, names: 93_512, updated_at: now - 90_000, checked_at: now - 3_600 }],
 ]);
 
@@ -499,7 +575,21 @@ const v2Logs = (label: string): LogLine[] =>
   Array.from({ length: 40 }, (_, seq) => ({ seq, timestamp: now - 40 + seq, text: `INFO ${label} sample line ${seq}` }));
 
 function tunnelIdsOf(p: Proxy): string[] {
-  return p.profiles.flatMap((u) => (u.kind.type === "tunnel" ? [u.kind.tunnel_id] : []));
+  const ids = new Set<string>();
+  for (const u of p.profiles) {
+    if (u.kind.type === "tunnel") ids.add(u.kind.tunnel_id);
+  }
+  const collectTarget = (t: string | string[]) => {
+    const list = typeof t === "string" ? [t] : t;
+    for (const name of list) {
+      if (name.startsWith("@tunnel:")) ids.add(name.slice("@tunnel:".length).split("#")[0] ?? "");
+    }
+  };
+  if (p.routing) {
+    collectTarget(p.routing.default);
+    for (const rule of p.routing.rules) collectTarget(rule.target);
+  }
+  return [...ids].filter(Boolean);
 }
 
 function refreshTunnelUsage(): void {

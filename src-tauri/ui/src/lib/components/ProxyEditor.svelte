@@ -62,28 +62,31 @@
     type FilterStash,
     type ProxyFilterMode,
   } from "../blockLists";
-  import { clientTraffic } from "../format";
+  import { clientTraffic, proxyUrls } from "../format";
   import { formatTargetLabel, sameItems } from "../routingRows";
   import { NEW_SESSION_ID, store, type ProxyQuickAction } from "../stores.svelte";
   import type { Proxy, ProxyTrafficSnapshot } from "../types";
   import FilterEditor from "./FilterEditor.svelte";
+  import Icon, { type IconName } from "./Icon.svelte";
   import MitmTab from "./MitmTab.svelte";
+  import ProfileTrafficBar from "./ProfileTrafficBar.svelte";
   import ProxyImportExportTab from "./ProxyImportExportTab.svelte";
   import ProxyListenersTab from "./ProxyListenersTab.svelte";
   import SocksBlockWebCard from "./SocksBlockWebCard.svelte";
   import ProxyLoggingTab from "./ProxyLoggingTab.svelte";
   import ProxyProfilesTab from "./ProxyProfilesTab.svelte";
   import ProxyRoutingTab from "./ProxyRoutingTab.svelte";
+  import TrafficSparkline from "./TrafficSparkline.svelte";
 
-  const TABS = [
-    { label: "Routing", title: "Routing rules & Route Tester" },
-    { label: "Upstream servers", title: "Custom upstream HTTP/HTTPS/SOCKS servers" },
-    { label: "Listeners", title: "Listeners & network" },
-    { label: "Filter", title: "Global filter" },
-    { label: "MITM", title: "HTTPS MITM" },
-    { label: "Import / Export", title: "Import / Export & TOML" },
-    { label: "General", title: "Logging & general" },
-  ] as const;
+  const TABS: readonly { label: string; title: string; icon: IconName }[] = [
+    { label: "Routing", title: "Routing rules & Route Tester", icon: "routing" },
+    { label: "Upstream servers", title: "Custom upstream HTTP/HTTPS/SOCKS servers", icon: "upstream" },
+    { label: "Listeners", title: "Listeners & network", icon: "listeners" },
+    { label: "Filter", title: "Global filter", icon: "shield" },
+    { label: "MITM", title: "HTTPS MITM", icon: "lock" },
+    { label: "Import / Export", title: "Import / Export & TOML", icon: "import-export" },
+    { label: "General", title: "Logging & general", icon: "sliders" },
+  ];
   const ROUTING_TAB = 0;
   const PROFILES_TAB = 1;
   const LISTENERS_TAB = 2;
@@ -166,6 +169,21 @@
   );
 
   const traffic = $derived(clientTraffic(totals));
+  const rates = $derived(saved ? store.proxyRates(saved.profile.id) : []);
+  const listenerUrls = $derived((snapshot?.listeners ?? []).flatMap(proxyUrls));
+  let copiedUrl = $state<string | null>(null);
+
+  async function copyListener(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      copiedUrl = url;
+      setTimeout(() => {
+        if (copiedUrl === url) copiedUrl = null;
+      }, 1400);
+    } catch {
+      store.clipboardUrl = url;
+    }
+  }
 
   let activeTab = $state(store.selectedProxyId === NEW_SESSION_ID ? ROUTING_TAB : store.lastProxyTab);
   let tabButtons = $state<HTMLButtonElement[]>([]);
@@ -263,83 +281,126 @@
   {@const proxy = draft as Proxy}
   {@const rules = filterRules(proxy.filter)}
   {@const chosenLists = proxy.block_lists ?? []}
-  <header class="header-bar">
-    <input
-      class="title-input"
-      aria-label="Proxy name"
-      placeholder="Proxy name"
-      value={proxy.name}
-      oninput={(e) => {
-        const name = e.currentTarget.value;
-        store.updateProxyDraft((p) => ({ ...p, name }));
-      }}
-    />
-    {#if status}
-      <span class="pill {status.tone}" role="status">
-        <span aria-hidden="true">{status.glyph}</span>
-        {status.label}
-      </span>
-    {:else if isNew}
-      <span class="pill idle">Not saved</span>
-    {/if}
-    <span class="sr-only" role="status">{changesApplied ? "Saved and applied" : ""}</span>
-    {#if overrideProfile !== null && saved}
-      <span class="pill busy" title="Set from the tray; rules are bypassed">
-        Override: {formatTargetLabel(overrideProfile, tunnels, proxy.profiles)}
-        <button
-          type="button"
-          class="link-button"
-          aria-label="Clear the override and use Auto Switch"
-          onclick={() => store.setProxyOverride(saved.profile.id, null)}
-        >×</button>
-      </span>
-    {/if}
-    {#if saved && !saved.profile.enabled}
-      <span class="pill idle" title="Not included in Start All or autostart">Disabled</span>
-    {/if}
-
-    <dl class="stats" aria-label="Live counters">
-      <div><dt>Active</dt><dd>{totals.active}</dd></div>
-      <div><dt>Hits</dt><dd>{totals.hits}</dd></div>
-      <div><dt>In</dt><dd>{traffic.down}</dd></div>
-      <div><dt>Out</dt><dd>{traffic.up}</dd></div>
-    </dl>
-
-    <div class="header-actions">
-      <button onclick={openRouteTester}>Test Route</button>
-      {#if store.proxyDirty}
-        <button disabled={store.savingProxy} onclick={() => store.discardProxyDraft()}>Discard</button>
+  <div class="editor-header">
+    <header class="header-bar">
+      <input
+        class="title-input"
+        aria-label="Proxy name"
+        placeholder="Proxy name"
+        value={proxy.name}
+        oninput={(e) => {
+          const name = e.currentTarget.value;
+          store.updateProxyDraft((p) => ({ ...p, name }));
+        }}
+      />
+      {#if status}
+        <span class="pill {status.tone}" role="status">
+          <span class="status-dot {status.tone}" aria-hidden="true"></span>
+          {status.label}
+        </span>
+      {:else if isNew}
+        <span class="pill idle">Not saved</span>
       {/if}
-      <button
-        class:applied={changesApplied}
-        disabled={!store.proxyDirty || store.savingProxy || !store.proxyDraftValid}
-        title={store.proxyDirty && !store.proxyDraftValid
-          ? "Fix the highlighted fields first"
-          : restartOnSave
-            ? "Saves and restarts the proxy so all changes take effect immediately"
-            : undefined}
-        onclick={() => store.saveProxy(restartOnSave)}
-      >
-        {store.savingProxy ? "Saving…" : changesApplied ? "Saved" : restartOnSave ? "Save & Restart" : "Save"}
-      </button>
-      {#if saved}
-        <button onclick={() => store.openLogsFor(saved.profile.id)}>Logs</button>
-        {#if active}
-          <button onclick={() => store.restartProxy(saved.profile.id)}>Restart</button>
-          <button class="danger" onclick={() => store.stopProxy(saved.profile.id)}>Stop</button>
-        {:else}
+      <span class="sr-only" role="status">{changesApplied ? "Saved and applied" : ""}</span>
+      {#if overrideProfile !== null && saved}
+        <span class="pill busy" title="Set from the tray; rules are bypassed">
+          Override: {formatTargetLabel(overrideProfile, tunnels, proxy.profiles)}
           <button
-            class="primary"
-            disabled={store.proxyDirty}
-            title={store.proxyDirty ? "Save your changes first" : undefined}
-            onclick={() => store.startProxy(saved.profile.id)}
-          >
-            Start
-          </button>
+            type="button"
+            class="link-button"
+            aria-label="Clear the override and use Auto Switch"
+            onclick={() => store.setProxyOverride(saved.profile.id, null)}
+          >×</button>
+        </span>
+      {/if}
+      {#if saved && !saved.profile.enabled}
+        <span class="pill idle" title="Not included in Start All or autostart">Disabled</span>
+      {/if}
+
+      <div class="header-actions">
+        <button onclick={openRouteTester}>
+          <Icon name="compass" size={14} />
+          Test Route
+        </button>
+        {#if store.proxyDirty}
+          <button disabled={store.savingProxy} onclick={() => store.discardProxyDraft()}>Discard</button>
         {/if}
+        <button
+          class:applied={changesApplied}
+          disabled={!store.proxyDirty || store.savingProxy || !store.proxyDraftValid}
+          title={store.proxyDirty && !store.proxyDraftValid
+            ? "Fix the highlighted fields first"
+            : restartOnSave
+              ? "Saves and restarts the proxy so all changes take effect immediately"
+              : undefined}
+          onclick={() => store.saveProxy(restartOnSave)}
+        >
+          <Icon name={changesApplied ? "check" : "save"} size={13} />
+          {store.savingProxy ? "Saving…" : changesApplied ? "Saved" : restartOnSave ? "Save & Restart" : "Save"}
+        </button>
+        {#if saved}
+          <button onclick={() => store.openLogsFor(saved.profile.id)}>
+            <Icon name="logs" size={13} />
+            Logs
+          </button>
+          {#if active}
+            <button onclick={() => store.restartProxy(saved.profile.id)}>
+              <Icon name="refresh" size={13} />
+              Restart
+            </button>
+            <button class="danger" onclick={() => store.stopProxy(saved.profile.id)}>
+              <Icon name="stop" size={11} />
+              Stop
+            </button>
+          {:else}
+            <button
+              class="primary"
+              disabled={store.proxyDirty}
+              title={store.proxyDirty ? "Save your changes first" : undefined}
+              onclick={() => store.startProxy(saved.profile.id)}
+            >
+              <Icon name="play" size={11} />
+              Start
+            </button>
+          {/if}
+        {/if}
+      </div>
+    </header>
+
+    <div class="telemetry-strip">
+      {#if isRunning || rates.length > 1}
+        <TrafficSparkline samples={rates} width={144} height={30} label={`Throughput for ${proxy.name}`} />
+      {/if}
+
+      <dl class="stats" aria-label="Live counters">
+        <div><dt>Active</dt><dd>{totals.active}</dd></div>
+        <div><dt>Hits</dt><dd>{totals.hits.toLocaleString()}</dd></div>
+        <div><dt>In</dt><dd>{traffic.down}</dd></div>
+        <div><dt>Out</dt><dd>{traffic.up}</dd></div>
+      </dl>
+
+      {#if profileCounters.length > 0 && snapshot}
+        <ProfileTrafficBar counters={snapshot.profile_counters} {tunnels} profiles={proxy.profiles} />
+      {/if}
+
+      {#if listenerUrls.length > 0}
+        <div class="listener-chips" aria-label="Listening addresses">
+          {#each listenerUrls as item (item.url)}
+            <button
+              type="button"
+              class="port-chip"
+              title={`Copy ${item.url}`}
+              onclick={() => void copyListener(item.url)}
+            >
+              <span class="proto">{item.label}</span>
+              <code>{copiedUrl === item.url ? "Copied" : item.url.replace(/^[a-z0-9]+:\/\//, "")}</code>
+              <Icon name={copiedUrl === item.url ? "check" : "copy"} size={12} />
+            </button>
+          {/each}
+        </div>
       {/if}
     </div>
-  </header>
+  </div>
 
   <main class="content">
     <div class="session-editor">
@@ -357,20 +418,19 @@
       {#if reason}<p class="reason" role="alert">{reason}</p>{/if}
       {#if errors.name}<p class="field-error">{errors.name}</p>{/if}
 
-      {#if profileCounters.length > 0}
-        <ul class="plain-list counter-list" aria-label="Traffic by profile">
-          {#each profileCounters as [name, counter] (name)}
-            <li>
-              <strong>{formatTargetLabel(name, tunnels, proxy.profiles)}</strong>
-              <span class="muted">{counter.active} active · {counter.hits} hits · ↓{clientTraffic(counter).down} ↑{clientTraffic(counter).up}</span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-
       <div class="tab-list" role="tablist" aria-label="Proxy settings">
         {#each TABS as tab, index (tab.label)}
           {@const count = errorCounts[index] ?? 0}
+          {@const meta =
+            index === ROUTING_TAB && proxy.routing.rules.length > 0
+              ? String(proxy.routing.rules.length)
+              : index === PROFILES_TAB && proxy.profiles.length > 0
+                ? String(proxy.profiles.length)
+                : index === FILTER_TAB && chosenLists.length > 0
+                  ? `${chosenLists.length}`
+                  : index === MITM_TAB && proxy.mitm !== null
+                    ? "On"
+                    : null}
           <button
             bind:this={tabButtons[index]}
             type="button"
@@ -385,7 +445,11 @@
             onkeydown={(e) => onTabKeydown(e, index)}
             title={tab.title}
           >
+            <Icon name={tab.icon} size={14} />
             {tab.label}
+            {#if meta && count === 0}
+              <span class="tab-count">{meta}</span>
+            {/if}
             {#if count > 0}
               <span class="tab-badge" aria-hidden="true">{count}</span>
               <span class="sr-only">, {count} {count === 1 ? "error" : "errors"}</span>
@@ -461,12 +525,24 @@
     color: var(--ok);
     opacity: 1;
   }
-  .counter-list {
+  .listener-chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.25rem 1.5rem;
-    margin: 0 0 0.5rem;
-    padding-left: 0;
-    list-style: none;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .port-chip {
+    min-height: 25px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--surface);
+    border-color: var(--border);
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .port-chip .proto {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--subtle);
   }
 </style>

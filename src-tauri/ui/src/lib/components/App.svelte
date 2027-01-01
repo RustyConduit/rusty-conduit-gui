@@ -12,6 +12,7 @@
   import ProxyEditor from "./ProxyEditor.svelte";
   import SettingsView from "./SettingsView.svelte";
   import Sidebar from "./Sidebar.svelte";
+  import TopologyView from "./TopologyView.svelte";
   import TunnelEditor from "./TunnelEditor.svelte";
   import VaultUnlockModal from "./VaultUnlockModal.svelte";
   import type { PendingHostKey } from "../stores.svelte";
@@ -171,7 +172,9 @@
         <button onclick={() => (store.notice = null)}>Dismiss</button>
       </div>
     {/if}
-    {#if store.view === "proxy"}
+    {#if store.view === "overview"}
+      <TopologyView onNewProxy={() => (wizardOpen = true)} />
+    {:else if store.view === "proxy"}
       {#if !store.loaded}
         <main class="content"><p class="muted">Loading…</p></main>
       {:else if !store.proxyDraft}

@@ -42,11 +42,25 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { hopBadge, hopRole, hopTitle, moved, newHop } from "../chain";
+  import { store } from "../stores.svelte";
+  import Icon from "./Icon.svelte";
 
   const ed = chainEditor();
   const hops = $derived(ed.draft?.hops ?? []);
   const selected = $derived(ed.selectedHop);
   const results = $derived(new Map((ed.chainResult?.hops ?? []).map((r) => [r.hop_id, r])));
+  const runtimeState = $derived(ed.selected?.runtime.state.state ?? "stopped");
+  const isConnected = $derived(runtimeState === "connected");
+  const isReconnecting = $derived(runtimeState === "reconnecting" || runtimeState === "starting");
+  const totalElapsedMs = $derived(
+    (ed.chainResult?.hops ?? [])
+      .filter((r) => r.status === "connected")
+      .reduce((sum, r) => sum + r.elapsed_ms, 0),
+  );
+  const maxHopMs = $derived(
+    Math.max(1, ...(ed.chainResult?.hops ?? []).map((r) => r.elapsed_ms)),
+  );
+  const latencyColor = (ms: number) => (ms >= 150 ? "var(--alert)" : ms >= 50 ? "var(--busy)" : "var(--ssh)");
   // Only one hop's form shows at a time, so the route marks the others that have errors.
   const invalidHops = $derived(
     new Set(
@@ -137,8 +151,18 @@
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && dragId && endDrag(false)} />
 
-<section class="route" aria-labelledby="chain-heading">
-  <h2 id="chain-heading">Route</h2>
+<section
+  class="route"
+  class:connected={isConnected}
+  class:reconnecting={isReconnecting}
+  aria-labelledby="chain-heading"
+>
+  <div class="route-head">
+    <h2 id="chain-heading">Route</h2>
+    {#if ed.chainResult?.all_connected && totalElapsedMs > 0}
+      <span class="pill ssh num">{totalElapsedMs} ms total</span>
+    {/if}
+  </div>
 
   <ol class="route-list" bind:this={list} aria-label="Jump chain, from local to target">
     <li class="route-stop route-local">
@@ -149,6 +173,7 @@
       {@const result = results.get(hop.hop_id)}
       {@const badge = result ? hopBadge(result) : null}
       {@const isTarget = index === hops.length - 1}
+      {@const pin = store.pinFor(hop)}
       <li
         class="route-stop route-node"
         class:target={isTarget}
@@ -158,57 +183,78 @@
         class:drop-target={dragId !== null && dropIndex === index && dragId !== hop.hop_id}
         data-hop={hop.hop_id}
       >
-        <button
-          class="route-dot drag-handle"
-          tabindex="-1"
-          aria-label="Drag {hopTitle(hop)} to reorder"
-          title="Drag to reorder"
-          onpointerdown={(e) => startDrag(e, hop, index)}
-          onpointermove={onDragMove}
-          onpointerup={() => endDrag(true)}
-          onpointercancel={() => endDrag(false)}
-        ></button>
-        <button
-          class="hop-select"
-          aria-pressed={selected?.hop_id === hop.hop_id}
-          onclick={() => (ed.selectedHopId = hop.hop_id)}
-        >
-          <small class="hop-role">
-            {hopRole(index, hops.length)}
-            {#if badge && result}
-              <span class="hop-badge {badge.tone}" title={badge.label}>
-                <span aria-hidden="true">{badge.glyph}</span>
-                {#if result.status === "connected"}{result.elapsed_ms} ms{/if}
-                <span class="sr-only">{badge.label}</span>
-              </span>
-            {/if}
-          </small>
-          <span class="hop-name">{hopTitle(hop)}</span>
-          {#if invalidHops.has(hop.hop_id)}<span class="sr-only">, needs attention</span>{/if}
-          <small class="hop-addr">{hop.host.host ? `${hop.host.host}:${hop.host.port}` : "not set"}</small>
-        </button>
-        <span class="hop-actions">
-          <button
-            class="icon move-back"
-            aria-label="Move {hopTitle(hop)} earlier"
-            title="Move up"
-            disabled={index === 0}
-            onclick={() => moveByKey(hop, index, -1)}
-          >↑</button>
-          <button
-            class="icon move-forward"
-            aria-label="Move {hopTitle(hop)} later"
-            title="Move down"
-            disabled={index === hops.length - 1}
-            onclick={() => moveByKey(hop, index, 1)}
-          >↓</button>
-          <button
-            class="icon"
-            aria-label="Remove {hopTitle(hop)}"
-            title="Remove hop"
-            onclick={() => removeHop(hop)}
-          >×</button>
-        </span>
+        <div class="route-stop-inner">
+          <div class="route-stop-main">
+            <button
+              class="route-dot drag-handle"
+              tabindex="-1"
+              aria-label="Drag {hopTitle(hop)} to reorder"
+              title="Drag to reorder"
+              onpointerdown={(e) => startDrag(e, hop, index)}
+              onpointermove={onDragMove}
+              onpointerup={() => endDrag(true)}
+              onpointercancel={() => endDrag(false)}
+            ></button>
+            <button
+              class="hop-select"
+              aria-pressed={selected?.hop_id === hop.hop_id}
+              onclick={() => (ed.selectedHopId = hop.hop_id)}
+            >
+              <small class="hop-role">
+                {hopRole(index, hops.length)}
+                {#if badge && result}
+                  <span class="hop-badge {badge.tone}" title={badge.label}>
+                    <span aria-hidden="true">{badge.glyph}</span>
+                    {#if result.status === "connected"}{result.elapsed_ms} ms{/if}
+                    <span class="sr-only">{badge.label}</span>
+                  </span>
+                {/if}
+              </small>
+              <span class="hop-name">{hopTitle(hop)}</span>
+              {#if invalidHops.has(hop.hop_id)}<span class="sr-only">, needs attention</span>{/if}
+              <small class="hop-addr">{hop.host.host ? `${hop.host.host}:${hop.host.port}` : "not set"}</small>
+            </button>
+            <span
+              class="pin-indicator"
+              class:pinned={!!pin?.record.approved}
+              title={pin?.record.approved ? `Host key pinned (${pin.record.algorithm})` : "Host key not pinned yet"}
+              aria-hidden="true"
+            >
+              <Icon name={pin?.record.approved ? "shield-check" : "shield"} size={13} />
+            </span>
+            <span class="hop-actions">
+              <button
+                class="icon move-back"
+                aria-label="Move {hopTitle(hop)} earlier"
+                title="Move up"
+                disabled={index === 0}
+                onclick={() => moveByKey(hop, index, -1)}
+              >↑</button>
+              <button
+                class="icon move-forward"
+                aria-label="Move {hopTitle(hop)} later"
+                title="Move down"
+                disabled={index === hops.length - 1}
+                onclick={() => moveByKey(hop, index, 1)}
+              >↓</button>
+              <button
+                class="icon"
+                aria-label="Remove {hopTitle(hop)}"
+                title="Remove hop"
+                onclick={() => removeHop(hop)}
+              >×</button>
+            </span>
+          </div>
+          {#if result?.status === "connected"}
+            <div class="latency-track" aria-hidden="true">
+              <div
+                class="latency-fill"
+                style:width={`${Math.max(10, Math.round((result.elapsed_ms / maxHopMs) * 100))}%`}
+                style:background={latencyColor(result.elapsed_ms)}
+              ></div>
+            </div>
+          {/if}
+        </div>
       </li>
     {/each}
   </ol>
@@ -229,3 +275,47 @@
     <p class="ok" role="status">All hops connected.</p>
   {/if}
 </section>
+
+<style>
+  .route-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .route-stop-inner {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .route-stop-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .pin-indicator {
+    flex: none;
+    color: var(--subtle);
+    display: inline-flex;
+    opacity: 0.6;
+  }
+  .pin-indicator.pinned {
+    color: var(--ok);
+    opacity: 1;
+  }
+  .latency-track {
+    height: 3.5px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+    margin-left: 22px;
+  }
+  .latency-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }
+</style>
