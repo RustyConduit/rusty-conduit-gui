@@ -10,8 +10,8 @@
 
 > [!IMPORTANT]
 > **For development, testing, labs, and homelabs.** These tools are well tested and built
-> with care, but nothing here is promised to be production-ready, and the proxies have **no
-> inbound authentication**. Keep them on loopback or a private network you control.
+> with care, but nothing here is promised to be production-ready, and **inbound authentication is
+> off by default**. Keep them on loopback or a private network you control.
 
 ---
 
@@ -61,6 +61,7 @@ One native system tray app and **Manage Window** for macOS, Windows, and Linux. 
 - **Pure-Rust SSH, zero `~/.ssh`:** Built-in [`russh`](https://crates.io/crates/russh) engine needs no external `ssh` binary and never reads or writes `~/.ssh/config`, `~/.ssh/id_*`, `~/.ssh/known_hosts`, or `SSH_AUTH_SOCK`. An isolated OpenSSH worker is also available when you need `ProxyCommand`, GSSAPI, or hardware keys.
 - **Jump chains & diagnostics:** Build `Local → Jump → Target` chains with per-hop host-key pin shields, **Test Chain** latency waterfalls, and 3-node schematics for `-L`, `-R`, and upstream-only proxy forwards.
 - **Encrypted secret vault:** SSH keys, MITM CAs (with expiry countdown bars), and passwords live in `vault.bin` encrypted per record with XChaCha20-Poly1305, wrapped by your OS keyring and/or master password (Argon2id).
+- **Opt-in access control:** Require a username and password from HTTP and SOCKS5 clients on a Proxy's **Listeners** tab, and block private and local networks on its **Filter** tab. See [User Guide: Access control](docs/USER-GUIDE.md#access-control).
 - **Tray-first workflow:** Autostart on login (`--tray`), reconnect on wake from sleep, and native trays on macOS, Windows, and Linux (`ksni` StatusNotifierItem for XFCE, KDE, GNOME, and Waybar).
 
 ## Get it
@@ -79,7 +80,7 @@ Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace 
 
 | Guide | What's inside |
 | :--- | :--- |
-| **[User Guide](docs/USER-GUIDE.md)** | Blocklists catalogue & coverage, CLI flags (`--tray`, `--show`, `--safe-rendering`), tray behavior, import/export, backups, and upgrading from v0.1.0 |
+| **[User Guide](docs/USER-GUIDE.md)** | Blocklists catalogue & coverage, client sign-in and private-network blocking, CLI flags (`--tray`, `--show`, `--safe-rendering`), tray behavior, import/export, backups, and upgrading from v0.1.0 |
 | **[Development Guide](docs/DEVELOPMENT.md)** | Workspace layout, Linux/macOS/Windows prerequisites, running from source, and CI checks |
 | **[Release Runbook](docs/RELEASING.md)** | Cutting releases, building installers, signing, bundle smoke tests, and upgrading from v0.1.0 |
 | **[Blocklists & Server Recipes](https://github.com/RustyConduit/rusty-conduit-series/blob/main/docs/BLOCKLISTS.md)** | Detailed list breakdown, cron/Docker updaters, and cross-family use cases |
