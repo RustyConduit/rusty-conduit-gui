@@ -721,9 +721,11 @@ mod tests {
         open.set_nonblocking(true).unwrap();
         let port = open.local_addr().unwrap().port();
         let secret = c.set_upstream_password(None, SecretInput::new("probe-canary")).await.unwrap();
+        let password_file = dir.path().join("password");
+        std::fs::write(&password_file, "probe-canary").unwrap();
         for source in [
             UpstreamPasswordSource::Vault(secret.secret_ref),
-            UpstreamPasswordSource::File("/etc/hosts".into()),
+            UpstreamPasswordSource::File(password_file),
             UpstreamPasswordSource::Env("PATH".into()),
         ] {
             // Saved for port 9 only; the draft points the same password at `port`.

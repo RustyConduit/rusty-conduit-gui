@@ -1850,14 +1850,16 @@ mod tests {
         ] {
             c.upsert_library_profile(upstream_profile(name, Some(source))).unwrap();
         }
+        // Notices and JSON both show a backslash escaped.
+        let escaped = |path: &str| path.replace('\\', "\\\\");
         [
-            TRUSTED_SSH, "-oCompression=yes", "/var/tmp/t-http.log", "/var/tmp/t-socks.log",
+            "-oCompression=yes", "/var/tmp/t-http.log", "/var/tmp/t-socks.log",
             "/var/tmp/p-http.log", "/var/tmp/p-socks.log", "/etc/p-secret", "P_SECRET", "/etc/l-secret",
             "L_SECRET",
         ]
         .map(String::from)
         .into_iter()
-        .chain([toml.to_str().unwrap().replace('\\', "\\\\")])
+        .chain([escaped(TRUSTED_SSH), escaped(toml.to_str().unwrap())])
         .collect()
     }
 
