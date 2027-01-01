@@ -25,16 +25,16 @@
 
 ## Phases
 - [done] phase-0001 — Harden OpenSSH extra_args denylist, Host * fallback, -- separator, and Windows ProxyCommand checks (F-16, F-27)
-- [todo] phase-0002 — Harden OpenSSH askpass, binary probe env_clear, and SOCKS ready grace (F-20, F-24, F-18, F-30)
+- [ongoing] phase-0002 — Harden OpenSSH askpass, binary probe env_clear, and SOCKS ready grace (F-20, F-24, F-18, F-30)
 - [todo] phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 - [todo] phase-0004 — Harden vault and SSH zeroization, save-before-keyring, temp cleanup, and Windows file ACLs (F-30)
 - [todo] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0002 delegated
+- Current position: phase-0002 executing
 - Next role: executor
-- Next action: execute phase-0002
+- Next action: finish phase-0002
 - Last verified evidence: planner verified phase-0001 Verify block exit 0 (conduit-core 189, conduit-openssh 60+7, clippy, frontend 149 + build)
 - Blockers: none
 

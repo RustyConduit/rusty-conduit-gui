@@ -1,6 +1,6 @@
 # phase-0002 — Harden OpenSSH askpass, binary probe env_clear, and SOCKS ready grace (F-20, F-24, F-18, F-30)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0001
 - Goal: Reject missing/non-login prompts and zeroize tokens in `conduit-openssh` askpass, clear ambient env when probing `ssh -V`, and add a readiness settle grace check in `OpenSshSupervisor::start`.
