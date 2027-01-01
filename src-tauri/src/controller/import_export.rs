@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 
 use conduit_core::{
     detect_cli_toml_format, export_cli_toml, import_airswitch_bak, import_cli_toml,
-    proxy_referenced_tunnels, CliTomlFormat, CliTomlImport, ExtractedSecret, Proxy, ProxyId,
-    RoutingTablesConfig, SecretRef, SourceMode, Tunnel, UpstreamKind, UpstreamPasswordSource,
+    proxy_referenced_tunnels, CliTomlFormat, CliTomlImport, ExtractedSecret, OpenSshOptions, Proxy,
+    ProxyId, RoutingTablesConfig, SecretRef, SourceMode, Tunnel, UpstreamKind, UpstreamPasswordSource,
     UpstreamProfile,
 };
+use conduit_openssh::validate_ssh_bin;
 use conduit_runtime::{clamp_debounce, read_external_toml};
 use conduit_vault::VaultError;
 use serde::Serialize;
@@ -211,15 +212,22 @@ fn parse_toml(path: &Path, format: Option<CliTomlFormat>, name: Option<&str>) ->
             warnings: out.warnings,
             notes: Vec::new(),
         },
-        CliTomlImport::RustyConduitSsh(out) => ParsedToml {
-            format,
-            detected,
-            proxy: out.proxy,
-            tunnel: Some(out.tunnel),
-            secrets: Vec::new(),
-            warnings: out.warnings,
-            notes: out.notes,
-        },
+        CliTomlImport::RustyConduitSsh(mut out) => {
+            let bin = &mut out.tunnel.openssh.ssh_bin;
+            if let Err(problem) = validate_ssh_bin(bin) {
+                out.warnings.push(format!("[ssh] bin was not imported, so \"ssh\" is used: {problem}"));
+                *bin = OpenSshOptions::default().ssh_bin;
+            }
+            ParsedToml {
+                format,
+                detected,
+                proxy: out.proxy,
+                tunnel: Some(out.tunnel),
+                secrets: Vec::new(),
+                warnings: out.warnings,
+                notes: out.notes,
+            }
+        }
         CliTomlImport::RustyConduitSwitch(out) => ParsedToml {
             format,
             detected,
@@ -743,6 +751,18 @@ mod tests {
                 proxy.profiles
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ssh_toml_with_another_program_falls_back_to_ssh_with_a_warning() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let path = write(&files, "ssh.toml", &format!("{SSH_TOML}bin = \"/bin/sh\"\n"));
+        let preview = c.preview_toml_import(&path, None).unwrap();
+        assert!(preview.warnings.iter().any(|w| w.starts_with("[ssh] bin was not imported")), "{preview:?}");
+        let out = c.commit_toml_import(path, None, None).await.unwrap();
+        assert_eq!(out.tunnel.unwrap().openssh.ssh_bin, "ssh");
     }
 
     #[tokio::test]

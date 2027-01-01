@@ -24,6 +24,7 @@ use crate::binary::check_openssh_binary;
 use crate::config::{hop_alias, write_config, ConfigHop, SessionConfig, WriteConfigError};
 use crate::env::{build_child_env, AskpassEnv};
 use crate::known_hosts::{write_known_hosts, HopKey};
+use crate::listener_owner;
 use crate::orphan;
 use crate::runtime_dir::{write_private_file, RuntimeDir};
 
@@ -51,6 +52,15 @@ pub enum OpenSshError {
     HostKeyUnknown(String),
     #[error("OpenSSH binary cannot be used: {0}")]
     BinaryUnsupported(String),
+    #[error("the internal SOCKS bind must be a loopback address such as 127.0.0.1, not {0}")]
+    BindNotLoopback(IpAddr),
+    #[error(
+        "the SOCKS listener on {0} does not belong to the ssh process that was started, so it was \
+         not used. A custom ssh program that is a script must start the real ssh with exec"
+    )]
+    ForeignListener(SocketAddr),
+    #[error("could not check that ssh owns the SOCKS listener on {0}: {1}")]
+    ListenerUnchecked(SocketAddr, String),
     #[error("ssh was not ready within {0:?}")]
     StartupTimeout(Duration),
     #[error("ssh exited: {0}")]
@@ -77,6 +87,9 @@ pub struct SupervisorHop {
     pub port: u16,
     pub user: String,
     pub password: Option<Zeroizing<String>>,
+    /// Also answer a keyboard-interactive prompt with `password`, for servers that take passwords
+    /// only through PAM.
+    pub allow_kbd_interactive: bool,
     pub agent: Option<Arc<ScopedAgent>>,
 }
 
@@ -298,7 +311,8 @@ impl std::fmt::Debug for OpenSshSupervisor {
 }
 
 impl OpenSshSupervisor {
-    /// Starts `ssh` and returns once its SOCKS5 listener answers.
+    /// Starts `ssh` and returns once its SOCKS5 listener answers. The listener must be on a
+    /// loopback address and belong to that very process.
     pub async fn start(options: SupervisorOptions) -> Result<Self, OpenSshError> {
         let SupervisorOptions {
             ssh_bin,
@@ -316,6 +330,9 @@ impl OpenSshSupervisor {
             log,
         } = options;
 
+        if !bind.is_loopback() {
+            return Err(OpenSshError::BindNotLoopback(bind));
+        }
         let info = tokio::task::spawn_blocking(move || check_openssh_binary(&ssh_bin))
             .await
             .map_err(io::Error::other)?;
@@ -362,6 +379,7 @@ impl OpenSshSupervisor {
                 identity_agent = Some(server.endpoint_path());
                 agents.push(server);
             }
+            let has_password = hop.password.is_some();
             secrets.push(hop.password);
             config_hops.push(ConfigHop {
                 hop_id: hop.hop_id,
@@ -370,6 +388,8 @@ impl OpenSshSupervisor {
                 user: hop.user,
                 identity_agent,
                 identity_files,
+                has_password,
+                allow_kbd_interactive: hop.allow_kbd_interactive,
             });
         }
         let target_hop = config_hops
@@ -408,6 +428,9 @@ impl OpenSshSupervisor {
             .arg("-N")
             .arg("-D")
             .arg(socks_addr.to_string())
+            // Before `extra_args`, because ssh keeps the first value it finds. A connection shared
+            // with another ssh would put the listener into that process.
+            .args(["-o", "ControlMaster=no", "-o", "ControlPath=none"])
             .args(["-o", "ExitOnForwardFailure=yes"]);
         for spec in &reverse_forwards {
             command.arg("-R").arg(spec);
@@ -469,6 +492,28 @@ impl OpenSshSupervisor {
                 return Err(error);
             }
             tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        // Any local program can take the port first and answer like ssh does.
+        let owned = match child.id() {
+            Some(pid) => {
+                tokio::task::spawn_blocking(move || listener_owner::owns_listener(pid, socks_addr))
+                    .await
+                    .map_err(io::Error::other)?
+            }
+            None => Ok(false),
+        };
+        let refused = match owned {
+            Ok(true) => None,
+            Ok(false) => Some(OpenSshError::ForeignListener(socks_addr)),
+            Err(reason) => Some(OpenSshError::ListenerUnchecked(socks_addr, reason)),
+        };
+        if let Some(refused) = refused {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
+            // When ssh failed meanwhile, its own message says why.
+            let error = failure_error(&failure).unwrap_or(refused);
+            let _ = state_tx.send(TunnelState::Disconnected(error.to_string()));
+            return Err(error);
         }
         let _ = state_tx.send(TunnelState::Ready(socks_addr));
 
@@ -671,10 +716,20 @@ mod tests {
         );
     }
 
-    /// Starts a session whose `ssh` exits, after printing `stderr`, as soon as another listener
-    /// on its SOCKS port has answered the readiness probe.
+    #[tokio::test]
+    async fn supervisor_refuses_a_bind_other_machines_can_reach() {
+        for bind in ["0.0.0.0", "::", "192.0.2.1"] {
+            let mut options = options("ssh");
+            options.bind = bind.parse().unwrap();
+            let error = OpenSshSupervisor::start(options).await.unwrap_err();
+            assert!(matches!(error, OpenSshError::BindNotLoopback(_)), "{error}");
+        }
+    }
+
+    /// Starts a session whose `ssh`, after printing `stderr`, runs `then` as soon as another
+    /// listener on its SOCKS port has answered the readiness probe.
     #[cfg(unix)]
-    async fn start_with_a_foreign_listener(stderr: &str) -> OpenSshError {
+    async fn start_with_a_foreign_listener(stderr: &str, then: &str) -> OpenSshError {
         use std::io::{Read, Write};
         let dir = RuntimeDir::create().unwrap();
         let ssh_bin = dir.path().join("ssh");
@@ -682,7 +737,7 @@ mod tests {
         // The script waits on the FIFO until the listener below closes it.
         let script = format!(
             "[ \"$1\" = -V ] && {{ echo OpenSSH_9.9p1; exit; }}\n\
-             mkfifo '{0}'\nread -r _ < '{0}'\necho '{stderr}' >&2\nexit 7",
+             mkfifo '{0}'\nread -r _ < '{0}'\necho '{stderr}' >&2\n{then}",
             gate.display()
         );
         crate::binary::write_test_script(&ssh_bin, &script);
@@ -713,6 +768,7 @@ mod tests {
             port: 22,
             user: "alice".into(),
             password: None,
+            allow_kbd_interactive: false,
             agent: None,
         });
         let error = OpenSshSupervisor::start(options).await.unwrap_err();
@@ -723,12 +779,19 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn supervisor_is_not_ready_when_ssh_exits_during_the_grace_period() {
-        let error = start_with_a_foreign_listener("bind: Address already in use").await;
+        let error = start_with_a_foreign_listener("bind: Address already in use", "exit 7").await;
         assert!(
             matches!(&error, OpenSshError::ProcessExited(status) if status.contains('7')),
             "{error}"
         );
-        let error = start_with_a_foreign_listener("u@h: Permission denied (password).").await;
+        let error = start_with_a_foreign_listener("u@h: Permission denied (password).", "exit 7").await;
         assert!(matches!(error, OpenSshError::AuthFailed(_)), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn supervisor_refuses_a_listener_of_another_process_while_ssh_keeps_running() {
+        let error = start_with_a_foreign_listener("debug", "exec sleep 30").await;
+        assert!(matches!(error, OpenSshError::ForeignListener(_)), "{error}");
     }
 }

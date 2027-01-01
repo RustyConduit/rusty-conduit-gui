@@ -76,6 +76,8 @@ pub enum ValidateError {
     MissingMitmCa,
     #[error("--mitm-cert-ttl must be at least 10s (got {})", humantime::format_duration(*.0))]
     CertTtlTooShort(Duration),
+    #[error("the internal SOCKS bind of the OpenSSH engine must be a loopback address such as 127.0.0.1, not {0}")]
+    SshSocksBindNotLoopback(IpAddr),
     #[error("missing SSH target: the session must have at least one hop")]
     MissingSshTarget,
     #[error("SSH target host must not be empty")]
@@ -508,6 +510,7 @@ mod tests {
 
     fn target_hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "target".into(),
             name: "target".into(),
             host: HostProfile {

@@ -4,6 +4,7 @@
   import { NEW_SESSION_ID, store } from "../stores.svelte";
   import type { ListenerConfig, NetworkConfig, PortConflict, Proxy } from "../types";
   import { isIpAddress, isLoopback, isPort } from "../validate";
+  import ClientSignInCard from "./ClientSignInCard.svelte";
   import MuxCheckbox from "./MuxCheckbox.svelte";
   import NumberField from "./NumberField.svelte";
   import PortField from "./PortField.svelte";
@@ -109,7 +110,8 @@
   {#if errors["listeners.ports"]}<p class="field-error">{errors["listeners.ports"]}</p>{/if}
 
   {#if exposed}
-    <p class="warning">This address is not loopback, so other devices on the network may reach this proxy.</p>
+    <p class="warning">This address is not loopback, so other devices on the network may reach this proxy.{#if !proxy.inbound_auth}{" "}Turn on
+      <em>Require sign-in</em> below, or anyone on that network can use it.{/if}</p>
   {/if}
 
   <div role="status">
@@ -126,6 +128,8 @@
     {#if checkError}<p class="muted">Could not check ports: {checkError}</p>{/if}
   </div>
 </section>
+
+<ClientSignInCard />
 
 <section class="card" aria-labelledby={`${uid}-network`}>
   <h2 id={`${uid}-network`}>Network</h2>

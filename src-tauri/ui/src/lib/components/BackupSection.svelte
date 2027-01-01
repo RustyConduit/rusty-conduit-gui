@@ -3,7 +3,7 @@
   import { isStrongPassword } from "../password";
   import { store } from "../stores.svelte";
   import { today } from "../fileDialog";
-  import type { ImportSummary } from "../types";
+  import type { ImportSummary, PickedFile } from "../types";
   import BrowseButton from "./BrowseButton.svelte";
   import PasswordRules from "./PasswordRules.svelte";
 
@@ -11,16 +11,14 @@
 
   const uid = $props.id();
 
-  /** A relative path would land in the app's working directory, and `~` is not expanded. */
-  const isAbsolutePath = (path: string) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
   const plural = (count: number, noun: string, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`;
 
-  let exportPath = $state("");
+  let exportFile = $state.raw<PickedFile | null>(null);
   let includeSecrets = $state(false);
   // Held only until submit, then cleared before any request is awaited.
   let exportPassword = $state("");
   let exportConfirmation = $state("");
-  let importPath = $state("");
+  let importFile = $state.raw<PickedFile | null>(null);
   let importPassword = $state("");
   let replaceExisting = $state(false);
 
@@ -33,7 +31,7 @@
   const encrypting = $derived(includeSecrets || !!exportPassword);
   const canExport = $derived(
     !busy &&
-      !!exportPath.trim() &&
+      exportFile !== null &&
       (!encrypting || (isStrongPassword(exportPassword) && !!exportConfirmation)),
   );
 
@@ -59,20 +57,19 @@
 
   function submitExport(event: SubmitEvent) {
     event.preventDefault();
-    if (!canExport) return;
-    const path = exportPath.trim();
+    if (!canExport || !exportFile) return;
+    const { token } = exportFile;
     const withSecrets = includeSecrets;
     const password = exportPassword;
     const repeated = exportConfirmation;
     exportPassword = "";
     exportConfirmation = "";
-    if (!isAbsolutePath(path)) return showError("Enter a full file path.");
     if (password && password !== repeated) {
       return showError("The backup passwords do not match. Enter them again.");
     }
     const exportNow = () =>
       void run(async () => {
-        const summary = await api.exportConfig(path, withSecrets, password || null);
+        const summary = await api.exportConfig(token, withSecrets, password || null);
         result = [
           withSecrets
             ? "Backed up, with secrets, encrypted."
@@ -119,16 +116,15 @@
 
   function submitImport(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || !importPath.trim()) return;
-    const path = importPath.trim();
+    if (busy || !importFile) return;
+    const { token } = importFile;
     const password = importPassword;
     const replace = replaceExisting;
     importPassword = "";
-    if (!isAbsolutePath(path)) return showError("Enter a full file path.");
     const importNow = () =>
       void run(async () => {
         try {
-          const summary = await api.importConfig(path, password || null, replace);
+          const summary = await api.importConfig(token, password || null, replace);
           result = importLines(summary);
           if (summary.credentials_removed > 0) {
             warning = `${plural(summary.credentials_removed, "credential link")} removed because the file could not vouch for them. Add them again where needed.`;
@@ -153,22 +149,19 @@
 
   <form class="settings-subform" onsubmit={submitExport} autocomplete="off" aria-labelledby={`${uid}-export`}>
     <h3 id={`${uid}-export`}>Back up</h3>
-    <div class="field">
-      <label for={`${uid}-export-path`}>Save to file</label>
-      <div class="inline-form">
-        <input id={`${uid}-export-path`} bind:value={exportPath} spellcheck="false" placeholder="Choose where to save" />
-        <BrowseButton
-          mode="save"
-          title="Save backup"
-          defaultPath={exportPath.trim() || `rusty-conduit-backup-${today()}.json`}
-          filters={BACKUP_FILES}
-          onPick={(path) => (exportPath = path)}
-        />
-      </div>
-    </div>
+    <BrowseButton
+      mode="save"
+      title="Save backup"
+      label="Save to file"
+      placeholder="Choose where to save"
+      defaultName={exportFile?.displayName ?? `rusty-conduit-backup-${today()}.json`}
+      filters={BACKUP_FILES}
+      file={exportFile}
+      onPick={(file) => (exportFile = file)}
+    />
     <p class="muted">
-      Holds proxies, tunnels, the Profile Library, hosts, and port forward presets. An existing file at this
-      path is replaced.
+      Holds proxies, tunnels, the Profile Library, hosts, and port forward presets. The chosen file
+      is replaced if it exists.
     </p>
     <label class="check">
       <input type="checkbox" bind:checked={includeSecrets} />
@@ -204,13 +197,15 @@
 
   <form class="settings-subform" onsubmit={submitImport} autocomplete="off" aria-labelledby={`${uid}-import`}>
     <h3 id={`${uid}-import`}>Restore</h3>
-    <div class="field">
-      <label for={`${uid}-import-path`}>Restore from file</label>
-      <div class="inline-form">
-        <input id={`${uid}-import-path`} bind:value={importPath} spellcheck="false" placeholder="Choose a backup file" />
-        <BrowseButton mode="open" title="Open backup" filters={BACKUP_FILES} onPick={(path) => (importPath = path)} />
-      </div>
-    </div>
+    <BrowseButton
+      mode="open"
+      title="Open backup"
+      label="Restore from file"
+      placeholder="Choose a backup file"
+      filters={BACKUP_FILES}
+      file={importFile}
+      onPick={(file) => (importFile = file)}
+    />
     <label class="field">
       <span>Backup password <small class="muted">only for an encrypted backup</small></span>
       <input type="password" bind:value={importPassword} autocomplete="off" />
@@ -226,7 +221,7 @@
       Older key-only backups can be restored here too.
     </p>
     <div class="form-actions">
-      <button type="submit" disabled={busy || !importPath.trim()}>Restore</button>
+      <button type="submit" disabled={busy || !importFile}>Restore</button>
     </div>
   </form>
 

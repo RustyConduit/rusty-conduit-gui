@@ -88,6 +88,7 @@ fn migrate_session(session: &SessionProfile) -> (Tunnel, Option<Proxy>) {
             socks_port,
             max_connections: forward.max_connections,
         },
+        inbound_auth: None,
         network: NetworkConfig {
             connect_timeout: Duration::from_secs(10),
             tcp_keepalive: session.tunnel.tcp_keepalive,
@@ -110,6 +111,7 @@ fn migrate_session(session: &SessionProfile) -> (Tunnel, Option<Proxy>) {
         },
         filter,
         block_lists: Vec::new(),
+        block_private_networks: false,
         socks_block_web: session.socks_block_web,
         mitm: session.mitm.clone(),
         logging: session.logging.clone(),
@@ -194,6 +196,7 @@ mod tests {
 
     fn hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "t".into(),
             name: "t".into(),
             host: HostProfile { host: "10.0.0.1".into(), user: "root".into(), ..Default::default() },

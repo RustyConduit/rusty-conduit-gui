@@ -24,6 +24,7 @@ use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::task::{Context, Waker};
 
 use conduit_blocklists::{BlocklistStore, Fetch, GithubFetch};
 use conduit_core::{
@@ -476,6 +477,25 @@ impl AppController {
         }
     }
 
+    /// Hands updated Proxies to the Proxy manager without waiting for a running one to reload.
+    pub(crate) fn sync_proxies(&self, proxies: impl IntoIterator<Item = Proxy>) {
+        for proxy in proxies {
+            let manager = self.inner.proxies.clone();
+            let mut task = Box::pin(async move {
+                // A rejected reload keeps the running routing; the saved config still stands.
+                let _ = manager.upsert_proxy(proxy).await;
+            });
+            // A stopped Proxy is registered at once, without awaiting. A running one goes on
+            // reloading on the runtime, which a running Proxy implies there is.
+            let waker = Waker::noop();
+            if task.as_mut().poll(&mut Context::from_waker(waker)).is_pending() {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    runtime.spawn(task);
+                }
+            }
+        }
+    }
+
     /// Stops each Proxy (a running one holds secrets in memory), then hands it the updated
     /// profile. Used when a forced delete removes a secret or CA the Proxy referenced.
     pub(crate) async fn stop_and_sync_proxies(&self, proxies: Vec<Proxy>) -> Result<(), AppError> {
@@ -793,7 +813,7 @@ pub(crate) fn usage_is_empty(usage: &Usage) -> bool {
 /// [`ProxyManager::upsert_proxy`] completes without waiting and needs no async runtime.
 fn register_stopped_proxy(proxies: &ProxyManager, proxy: Proxy) {
     let mut future = std::pin::pin!(proxies.upsert_proxy(proxy));
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut context = Context::from_waker(Waker::noop());
     match future.as_mut().poll(&mut context) {
         std::task::Poll::Ready(Ok(())) => {}
         std::task::Poll::Ready(Err(error)) => eprintln!("failed to load a proxy: {error}"),

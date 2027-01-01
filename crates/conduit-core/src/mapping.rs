@@ -252,6 +252,7 @@ mod tests {
 
     fn target_hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "target".into(),
             name: "target".into(),
             host: HostProfile {

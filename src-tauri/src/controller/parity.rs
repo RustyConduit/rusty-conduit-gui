@@ -10,7 +10,7 @@ use conduit_core::{
     ProxyId, TunnelId,
 };
 use conduit_openssh::OpenSshBinaryInfo;
-use rusty_conduit_engine::filter::{FilterRule, HostFilter};
+use rusty_conduit_engine::filter::{private_network_rules, FilterRule, HostFilter};
 use serde::{Deserialize, Serialize};
 
 use super::{AppController, AppError};
@@ -91,11 +91,14 @@ fn is_exception(allow: &[FilterRule], target: &str) -> bool {
 /// Tests `target` the way the engine does: an empty rule list means no filter is active.
 ///
 /// For [`FilterMode::BlockExcept`], `rules` are the blocklist rules and `allow_rules` are the
-/// allowlist exceptions. Exceptions alone never deny anything.
+/// allowlist exceptions. Exceptions alone never deny anything. `block_private` adds the private
+/// networks as `conduit_core::proxy_filter` does: as block rules, with the allow rules of any
+/// mode as their exceptions.
 pub fn test_filter_rules(
     mode: FilterMode,
     rules: &[String],
     allow_rules: Option<&[String]>,
+    block_private: bool,
     target: &str,
 ) -> FilterTestResult {
     let mut parsed = Vec::with_capacity(rules.len());
@@ -134,6 +137,15 @@ pub fn test_filter_rules(
         return invalid("enter an IP address or domain to test".into(), rule_errors);
     }
     let filter = match mode {
+        _ if block_private => {
+            let (allow, mut block) = match mode {
+                FilterMode::Allow => (parsed, Vec::new()),
+                FilterMode::Block => (Vec::new(), parsed),
+                FilterMode::BlockExcept => (parsed_allow.clone(), parsed),
+            };
+            block.extend(private_network_rules());
+            HostFilter::from_lists(allow, block)
+        }
         FilterMode::Allow => HostFilter::from_lists(parsed, Vec::new()),
         FilterMode::Block => HostFilter::from_lists(Vec::new(), parsed),
         FilterMode::BlockExcept => {
@@ -193,9 +205,10 @@ impl AppController {
         rules: &[String],
         allow_rules: Option<&[String]>,
         block_lists: &[String],
+        block_private: bool,
         target: &str,
     ) -> Result<FilterTestResult, AppError> {
-        let mut result = test_filter_rules(mode, rules, allow_rules, target);
+        let mut result = test_filter_rules(mode, rules, allow_rules, block_private, target);
         if block_lists.is_empty() || result.allowed != Some(true) {
             return Ok(result);
         }
@@ -575,7 +588,7 @@ mod tests {
     #[test]
     fn parity_filter_allow_and_block_modes() {
         let list = rules(&["10.0.0.0/8", "*.example.com"]);
-        let check = |mode, target| test_filter_rules(mode, &list, None, target).allowed;
+        let check = |mode, target| test_filter_rules(mode, &list, None, false, target).allowed;
         assert_eq!(check(FilterMode::Allow, "10.1.2.3"), Some(true));
         assert_eq!(check(FilterMode::Allow, "api.example.com"), Some(true));
         assert_eq!(check(FilterMode::Allow, "example.com"), Some(false));
@@ -585,15 +598,15 @@ mod tests {
         let block = rules(&["*.domain.net"]);
         let allow = rules(&["test.domain.net"]);
         assert_eq!(
-            test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), "test.domain.net").allowed,
+            test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), false, "test.domain.net").allowed,
             Some(true)
         );
         assert_eq!(
-            test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), "other.domain.net").allowed,
+            test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), false, "other.domain.net").allowed,
             Some(false)
         );
         assert_eq!(
-            test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), "example.org").allowed,
+            test_filter_rules(FilterMode::BlockExcept, &block, Some(&allow), false, "example.org").allowed,
             Some(true)
         );
     }
@@ -601,7 +614,7 @@ mod tests {
     #[test]
     fn parity_filter_exceptions_without_block_rules_deny_nothing() {
         let allow = rules(&["ok.example"]);
-        let check = |target| test_filter_rules(FilterMode::BlockExcept, &[], Some(&allow), target);
+        let check = |target| test_filter_rules(FilterMode::BlockExcept, &[], Some(&allow), false, target);
         let other = check("other.example");
         assert_eq!(other.allowed, Some(true));
         assert_eq!(other.reason, "destination other.example is not in the blocklist");
@@ -621,7 +634,7 @@ mod tests {
 
         let test = |mode, own: &[&str], allow: &[&str], lists: &[&str], target: &str| {
             let result =
-                c.test_filter(mode, &rules(own), Some(&rules(allow)), &rules(lists), target).unwrap();
+                c.test_filter(mode, &rules(own), Some(&rules(allow)), &rules(lists), false, target).unwrap();
             (result.allowed.unwrap(), result.reason)
         };
         let (block, except) = (FilterMode::Block, FilterMode::BlockExcept);
@@ -671,14 +684,36 @@ mod tests {
             answer(true, "no rules are set, so every destination is allowed")
         );
         assert!(matches!(
-            c.test_filter(block, &[], None, &rules(&["nope"]), LISTED_HOST),
+            c.test_filter(block, &[], None, &rules(&["nope"]), false, LISTED_HOST),
             Err(AppError::Invalid(_))
         ));
     }
 
     #[test]
+    fn parity_filter_block_private_matches_the_saved_proxy() {
+        let (own, allow) = (rules(&["10.1.2.3", "a.example"]), rules(&["10.1.2.3"]));
+        for (mode, filter) in [
+            (FilterMode::Allow, GlobalFilterConfig::Allow(own.clone())),
+            (FilterMode::Block, GlobalFilterConfig::Block(own.clone())),
+            (
+                FilterMode::BlockExcept,
+                GlobalFilterConfig::BlockExcept { block: own.clone(), allow: allow.clone() },
+            ),
+        ] {
+            let proxy = Proxy { filter, block_private_networks: true, ..Proxy::default() };
+            let saved = conduit_core::proxy_filter(&proxy).unwrap().unwrap();
+            for target in ["10.1.2.3", "10.9.9.9", "192.168.1.1", "a.example", "8.8.8.8"] {
+                let tested = test_filter_rules(mode, &own, Some(&allow), true, target);
+                assert_eq!(tested.allowed, Some(saved.check_host(target).is_ok()), "{mode:?} {target}");
+            }
+        }
+        let off = |block_private| test_filter_rules(FilterMode::Block, &[], None, block_private, "10.0.0.1");
+        assert_eq!((off(false).allowed, off(true).allowed), (Some(true), Some(false)));
+    }
+
+    #[test]
     fn parity_filter_reports_every_bad_rule_with_its_index() {
-        let result = test_filter_rules(FilterMode::Allow, &rules(&["ok.example", "10.0.0.0/99", "a*b"]), None, "x");
+        let result = test_filter_rules(FilterMode::Allow, &rules(&["ok.example", "10.0.0.0/99", "a*b"]), None, false, "x");
         assert!(!result.valid);
         assert_eq!(result.allowed, None);
         let indexes: Vec<usize> = result.rule_errors.iter().map(|e| e.index).collect();
@@ -687,10 +722,10 @@ mod tests {
 
     #[test]
     fn parity_filter_empty_rules_and_empty_target() {
-        let none = test_filter_rules(FilterMode::Allow, &[], None, "anything.example");
+        let none = test_filter_rules(FilterMode::Allow, &[], None, false, "anything.example");
         assert!(none.valid);
         assert_eq!(none.allowed, Some(true));
-        let blank = test_filter_rules(FilterMode::Block, &rules(&["a.example"]), None, "  ");
+        let blank = test_filter_rules(FilterMode::Block, &rules(&["a.example"]), None, false, "  ");
         assert!(!blank.valid);
         assert_eq!(blank.allowed, None);
     }

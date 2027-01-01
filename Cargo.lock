@@ -4405,8 +4405,8 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-conduit-engine"
-version = "0.9.1"
-source = "git+https://github.com/RustyConduit/rusty-conduit-engine?tag=v0.9.1#53b198269c60ac20712b7f2962a5f91dc5d5ce3c"
+version = "0.10.0"
+source = "git+https://github.com/RustyConduit/rusty-conduit-engine?tag=v0.10.0#e7d4070203dac4fc11b6cbf534b44b16267ecc62"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -4437,7 +4437,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-conduit-gui"
-version = "1.6.1"
+version = "1.7.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",

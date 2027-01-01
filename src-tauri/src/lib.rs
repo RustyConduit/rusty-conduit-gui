@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod controller;
+pub mod file_dialog;
 pub mod migration;
 pub mod platform;
 pub mod tray_bridge;
@@ -16,6 +17,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 
 use commands::{AutostartControl, AutostartHandle};
 use controller::{AppController, ControllerOptions};
+use file_dialog::{DialogPathRegistry, FileDialogHandle, PluginDialogs};
 use platform::CliFlags;
 use tray_bridge::TauriShell;
 use window::ShellState;
@@ -86,13 +88,16 @@ pub fn run() {
                 .arg(platform::FLAG_TRAY)
                 .build(),
         )
-        // Native open and save dialogs for file paths. Only those two are allowed, in
-        // `capabilities/default.json`; the plugin's file-system access is not granted.
+        // Native open and save dialogs. `file_dialog` shows those for files the app reads or
+        // writes at once. The page itself may open only these two kinds, in
+        // `capabilities/default.json`, for settings that hold a path; the plugin's file-system
+        // access is not granted.
         .plugin(tauri_plugin_dialog::init())
         // Opens the About links in the default browser. `capabilities/default.json` scopes it
         // to the project's own web pages.
         .plugin(tauri_plugin_opener::init())
         .manage(ShellState::default())
+        .manage(DialogPathRegistry::default())
         .on_window_event(window::on_window_event)
         .invoke_handler(commands::ipc_handler!())
         .setup(move |app| {
@@ -141,6 +146,7 @@ pub fn run() {
                 Err(error) => eprintln!("upgrade migration: could not migrate login autostart: {error}"),
             }
             app.manage(AutostartHandle::new(autostart));
+            app.manage(FileDialogHandle::new(PluginDialogs(handle.clone())));
             tauri::async_runtime::spawn(window::forward_proxy_events(
                 handle.clone(),
                 controller.subscribe_proxy_events(),

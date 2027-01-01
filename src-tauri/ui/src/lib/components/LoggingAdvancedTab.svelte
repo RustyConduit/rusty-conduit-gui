@@ -3,8 +3,8 @@
   import { opensshCheck } from "../opensshCheck.svelte";
   import { chainEditor } from "./JumpChainBuilder.svelte";
   import type { LoggingConfig, OpenSshOptions, SessionProfile } from "../types";
-  import { configLineArgs, denylistedFlag, isIpAddress, isLoopback, LOG_FORMATS, LOG_LEVELS, redactArgs } from "../validate";
-  import BrowseButton from "./BrowseButton.svelte";
+  import { configLineArgs, denylistedFlag, LOG_FORMATS, LOG_LEVELS, redactArgs } from "../validate";
+  import PathBrowseButton from "./PathBrowseButton.svelte";
   import PortField from "./PortField.svelte";
 
   /** Long enough that a path being typed is not run one partial value at a time. */
@@ -56,10 +56,8 @@
   // Primitive values, so edits to other draft fields do not trigger a new check.
   const sshBin = $derived(openssh.ssh_bin.trim());
   const usesOpenssh = $derived(draft.engine === "OpenSsh");
-  // ssh's own SOCKS listener has no filters or MITM, so it should stay on this machine.
-  const socksExposed = $derived(
-    isIpAddress(openssh.ssh_socks_bind) && !isLoopback(openssh.ssh_socks_bind),
-  );
+  // The backend checks these fields for either engine, so an error must stay fixable.
+  const hasErrors = $derived(Object.keys(errors).some((field) => field.startsWith("openssh.")));
 
   const check = opensshCheck;
   // Only a result for the program in the field is shown, never one for an earlier value.
@@ -124,7 +122,7 @@
           spellcheck="false"
           oninput={(e) => setLogging({ http_access_log: e.currentTarget.value || null })}
         />
-        <BrowseButton
+        <PathBrowseButton
           mode="save"
           title="HTTP access log file"
           defaultPath={logging.http_access_log || "http-access.log"}
@@ -142,7 +140,7 @@
           spellcheck="false"
           oninput={(e) => setLogging({ socks_log: e.currentTarget.value || null })}
         />
-        <BrowseButton
+        <PathBrowseButton
           mode="save"
           title="SOCKS log file"
           defaultPath={logging.socks_log || "socks.log"}
@@ -163,7 +161,7 @@
     </p>
   {/if}
   <!-- A disabled fieldset turns off every control inside it, buttons included. -->
-  <fieldset class="card-body" disabled={!usesOpenssh}>
+  <fieldset class="card-body" disabled={!usesOpenssh && !hasErrors}>
   <legend class="sr-only">OpenSSH engine settings</legend>
   <div class="field-row">
     <div class="field grow">
@@ -176,7 +174,7 @@
           aria-invalid={!!errors["openssh.ssh_bin"]}
           oninput={(e) => setOpenssh({ ssh_bin: e.currentTarget.value })}
         />
-        <BrowseButton mode="open" title="Choose the ssh program" onPick={(path) => setOpenssh({ ssh_bin: path })} />
+        <PathBrowseButton mode="open" title="Choose the ssh program" onPick={(path) => setOpenssh({ ssh_bin: path })} />
         <button type="button" disabled={checkingBin} onclick={checkBinary}>
           {checkingBin ? "Checking…" : "Check binary"}
         </button>
@@ -210,12 +208,6 @@
     through it. Point browsers and tools at the Proxy tab's ports. Port 0 picks a free port each
     time the session connects.
   </p>
-  {#if socksExposed}
-    <p class="warning">
-      This address is not loopback, so other devices may reach ssh's SOCKS listener directly. It
-      skips the Proxy tab's filters and MITM. Use 127.0.0.1 unless you need otherwise.
-    </p>
-  {/if}
 
   <div role="status">
     {#if binInfo && binStatus}

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ApiError, api, errorMessage } from "../api";
   import { store } from "../stores.svelte";
-  import type { AirSwitchPreview, CliTomlFormat, ImportedProfileSummary, TomlImportPreview } from "../types";
+  import type { AirSwitchPreview, CliTomlFormat, ImportedProfileSummary, PickedFile, TomlImportPreview } from "../types";
   import BrowseButton from "./BrowseButton.svelte";
   import ModalDialog from "./ModalDialog.svelte";
 
@@ -24,12 +24,10 @@
     { value: "rusty-conduit-switch", label: "rusty-conduit-switch" },
   ];
 
-  /** A relative path would land in the app's working directory, and `~` is not expanded. */
-  const isAbsolutePath = (path: string) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
   const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
   let mode = $state<Mode>("airswitch");
-  let path = $state("");
+  let file = $state.raw<PickedFile | null>(null);
   let format = $state<CliTomlFormat | "auto">("auto");
   let name = $state("");
 
@@ -40,7 +38,7 @@
 
   const preview = $derived(mode === "airswitch" ? bakPreview : tomlPreview);
   const passwordsToVault = $derived(preview?.extracted_password_count ?? 0);
-  const canPreview = $derived(!busy && !!path.trim());
+  const canPreview = $derived(!busy && file !== null);
   const canImport = $derived(!busy && preview !== null);
 
   /** A preview belongs to one file, mode, and format: changing any of them drops it. */
@@ -53,7 +51,7 @@
   function setMode(next: Mode) {
     if (mode === next) return;
     mode = next;
-    path = "";
+    file = null;
     name = "";
     resetPreview();
   }
@@ -74,20 +72,16 @@
 
   function loadPreview(event?: SubmitEvent) {
     event?.preventDefault();
-    if (!canPreview) return;
-    const file = path.trim();
-    if (!isAbsolutePath(file)) {
-      error = "Enter a full file path.";
-      return;
-    }
+    if (!canPreview || !file) return;
+    const { token } = file;
     resetPreview();
     void run(async () => {
       if (mode === "airswitch") {
-        const result = await api.previewAirswitchImport(file);
+        const result = await api.previewAirswitchImport(token);
         bakPreview = result;
         if (!name.trim()) name = result.suggested_name;
       } else {
-        const result = await api.previewTomlImport(file, chosenFormat());
+        const result = await api.previewTomlImport(token, chosenFormat());
         tomlPreview = result;
         if (!name.trim()) name = result.proxy_name ?? result.tunnel_name ?? "";
       }
@@ -95,18 +89,18 @@
   }
 
   function commit() {
-    if (!canImport) return;
-    const file = path.trim();
+    if (!canImport || !file) return;
+    const { token } = file;
     const label = name.trim() || null;
     const importNow = () =>
       void run(async () => {
         try {
           if (mode === "airswitch") {
-            const result = await api.commitAirswitchImport(file, label);
+            const result = await api.commitAirswitchImport(token, label);
             await store.openImported(result.proxy);
             if (result.warnings.length) store.notice = `Imported with ${plural(result.warnings.length, "warning")}: ${result.warnings.join(" ")}`;
           } else {
-            const result = await api.commitTomlImport(file, chosenFormat(), label);
+            const result = await api.commitTomlImport(token, chosenFormat(), label);
             await store.openImported(result.proxy, result.tunnel);
             const extra = [...result.warnings, ...result.notes];
             if (extra.length) store.notice = `Imported. To finish by hand: ${extra.join(" ")}`;
@@ -159,27 +153,18 @@
   </fieldset>
 
   <form onsubmit={loadPreview} autocomplete="off">
-    <div class="field">
-      <label for={`${uid}-path`}>File</label>
-      <div class="inline-form">
-        <input
-          id={`${uid}-path`}
-          bind:value={path}
-          oninput={resetPreview}
-          spellcheck="false"
-          placeholder={mode === "airswitch" ? "Choose a .bak file" : "Choose a config.toml"}
-        />
-        <BrowseButton
-          mode="open"
-          title={mode === "airswitch" ? "Open extension backup" : "Open CLI config"}
-          filters={mode === "airswitch" ? BAK_FILES : TOML_FILES}
-          onPick={(picked) => {
-            path = picked;
-            resetPreview();
-          }}
-        />
-      </div>
-    </div>
+    <BrowseButton
+      mode="open"
+      title={mode === "airswitch" ? "Open extension backup" : "Open CLI config"}
+      label="File"
+      placeholder={mode === "airswitch" ? "Choose a .bak file" : "Choose a config.toml"}
+      filters={mode === "airswitch" ? BAK_FILES : TOML_FILES}
+      {file}
+      onPick={(picked) => {
+        file = picked;
+        resetPreview();
+      }}
+    />
     {#if mode === "toml"}
       <label class="field">
         Format

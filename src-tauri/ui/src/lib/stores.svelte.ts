@@ -5,6 +5,7 @@ import { authRefs, blankHost } from "./chain";
 import { recordSample, type RateSample, type TelemetrySeries } from "./telemetry";
 import {
   hostErrors,
+  NO_PASSWORD,
   proxyErrors,
   tunnelErrors,
   tunnelTarget,
@@ -161,19 +162,25 @@ function blankProxy(name: string, httpPort: number, socksPort: number): Proxy {
     autostart: false,
     source: "managed",
     listeners: { bind: "127.0.0.1", http_port: httpPort, socks_port: socksPort, max_connections: 4096 },
+    inbound_auth: null,
     network: { connect_timeout: 10, tcp_keepalive: 60, tcp_keepalive_interval: 10, tcp_keepalive_retries: 5 },
     profiles: [],
     routing: { default: "direct", resolve_dns: false, rules: [] },
     filter: "off",
+    block_private_networks: false,
     socks_block_web: false,
     mitm: null,
     logging: { ...DEFAULT_LOGGING },
   };
 }
 
-/** Vault records an upstream profile's password points at. */
-export const proxySecretRefs = (proxy: Proxy): string[] =>
-  proxy.profiles.flatMap((p) => (p.password && "vault" in p.password ? [p.password.vault] : []));
+/** Vault records a Proxy's passwords point at: its upstream profiles' and its client sign-in's. */
+export const proxySecretRefs = (proxy: Proxy): string[] => [
+  ...proxy.profiles.flatMap((p) => (p.password && "vault" in p.password ? [p.password.vault] : [])),
+  ...(proxy.inbound_auth && proxy.inbound_auth.password_secret_ref !== NO_PASSWORD
+    ? [proxy.inbound_auth.password_secret_ref]
+    : []),
+];
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -615,9 +622,9 @@ class AppStore {
    * Pins the hop's key from a `known_hosts` file at a path the user typed. Returns an error
    * message, or `null` on success.
    */
-  async importKnownHost(hop: HopEntry, path: string): Promise<string | null> {
+  async importKnownHost(hop: HopEntry, token: string): Promise<string | null> {
     try {
-      await api.importKnownHost(hop.hop_id, hop.host.host, hop.host.port, path);
+      await api.importKnownHost(hop.hop_id, hop.host.host, hop.host.port, token);
       await this.refresh();
       return null;
     } catch (error) {

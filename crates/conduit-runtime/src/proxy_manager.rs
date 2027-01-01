@@ -28,14 +28,17 @@ use conduit_core::{
     proxy_referenced_targets, proxy_referenced_tunnels, proxy_server_options,
     proxy_to_routing_input, proxy_vault_secret_refs, validate_proxy_with_tunnels, Proxy, ProxyId,
     RouteInbound, SourceMode, TargetRef, Tunnel, TunnelId, UpstreamKind, UpstreamPasswordSource,
+    UpstreamProfile,
 };
 use conduit_vault::{Vault, VaultError};
+use rusty_conduit_engine::auth::InboundAuth;
 use rusty_conduit_engine::blocklist::Blocklists;
 use rusty_conduit_engine::logging::{
     AccessLogConfig, AccessLogger, AccessRecord, AccessRecordSink, LogFormat, LogLevel, Logger,
     ProxyDirection,
 };
 use rusty_conduit_engine::mitm::MitmState;
+use rusty_conduit_engine::net::SelfLoopGuard;
 use rusty_conduit_engine::router::{ParsedTarget, RouteRequest, Router};
 use rusty_conduit_engine::routing::{
     OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingInput, RoutingState,
@@ -83,7 +86,8 @@ pub enum ProxyState {
         restart_required: bool,
     },
     Reloading,
-    /// Needs vaulted secrets (upstream passwords or the MITM CA) while the vault is locked.
+    /// Needs vaulted secrets (upstream or client passwords, or the MITM CA) while the vault is
+    /// locked.
     Locked,
     NeedsAttention {
         reason: String,
@@ -182,6 +186,11 @@ pub enum ProxyError {
     UnknownProfile(String),
     #[error("profile `{0}` has no dialer of its own (a composite profile picks another profile)")]
     NoDialer(String),
+    #[error(
+        "save this upstream before testing it: the password of profile `{0}` is only sent to a \
+         server it is already saved with"
+    )]
+    UnsavedCredential(String),
     #[error("invalid target: {0}")]
     InvalidTarget(String),
     #[error("tunnel {0} does not exist")]
@@ -303,13 +312,24 @@ impl AccessRecordBuffer {
     }
 }
 
-/// `true` when going from `running` to `saved` needs new listeners, a new MITM state, or new
-/// loggers, which only a restart applies.
+/// `true` when going from `running` to `saved` needs new listeners, new client credentials, a new
+/// MITM state, or new loggers, which only a restart applies.
 pub fn requires_restart(running: &Proxy, saved: &Proxy) -> bool {
     running.listeners != saved.listeners
+        || running.inbound_auth != saved.inbound_auth
         || running.mitm != saved.mitm
         || running.socks_block_web != saved.socks_block_web
         || running.logging != saved.logging
+}
+
+/// Whether `saved` already sends the password of `profile` to the same upstream: same password
+/// source, kind, host, port, and username. Its name does not matter.
+fn same_upstream_credential(saved: &UpstreamProfile, profile: &UpstreamProfile) -> bool {
+    saved.password == profile.password
+        && saved.kind == profile.kind
+        && saved.host == profile.host
+        && saved.port == profile.port
+        && saved.username == profile.username
 }
 
 fn profile_exists(proxy: &Proxy, tunnels: &TunnelManager, name: &str) -> bool {
@@ -402,6 +422,7 @@ fn override_state(
 /// In-memory copies of a Proxy's vaulted secrets, wiped on drop.
 struct Secrets {
     passwords: BTreeMap<String, Zeroizing<String>>,
+    inbound_auth: Option<InboundAuth>,
     ca_pem: Option<Zeroizing<Vec<u8>>>,
 }
 
@@ -420,6 +441,8 @@ struct Live {
     /// The config the saved routing state was compiled from.
     compiled: Proxy,
     routing: SharedRouting,
+    /// Keeps `direct` dials off this Proxy's own listeners. Every reload builds on the same one.
+    self_loop_guard: Arc<SelfLoopGuard>,
     /// The compiled state Auto Switch serves.
     saved: Arc<RoutingState>,
     override_profile: Option<String>,
@@ -652,19 +675,22 @@ impl ProxyManager {
         None
     }
 
-    /// Reads the Proxy's vaulted upstream passwords and, with `with_ca`, its MITM CA.
-    fn read_secrets(&self, proxy: &Proxy, with_ca: bool) -> Result<Secrets, ProxyError> {
+    /// Reads the Proxy's vaulted upstream passwords and, with `at_start`, what only a start
+    /// applies: its client password and MITM CA.
+    fn read_secrets(&self, proxy: &Proxy, at_start: bool) -> Result<Secrets, ProxyError> {
         let refs = proxy_vault_secret_refs(proxy);
         let ca = proxy
             .mitm
             .as_ref()
             .and_then(|m| m.ca.as_ref())
-            .filter(|_| with_ca);
+            .filter(|_| at_start);
+        let inbound = proxy.inbound_auth.as_ref().filter(|_| at_start);
         let mut secrets = Secrets {
             passwords: BTreeMap::new(),
+            inbound_auth: None,
             ca_pem: None,
         };
-        if refs.is_empty() && ca.is_none() {
+        if refs.is_empty() && ca.is_none() && inbound.is_none() {
             return Ok(secrets);
         }
         let vault = self.inner.vault.read().unwrap_or_else(PoisonError::into_inner);
@@ -679,6 +705,24 @@ impl ProxyManager {
                 ProxyError::Vault(format!("the password of profile `{name}` is not valid UTF-8"))
             })?;
             secrets.passwords.insert(name, Zeroizing::new(text.to_string()));
+        }
+        // A missing or unusable password is an error, never a Proxy open to everyone.
+        if let Some(inbound) = inbound {
+            let bytes = vault
+                .get_secret(&inbound.password_secret_ref.to_string())
+                .map_err(|e| match e {
+                    VaultError::SecretNotFound { .. } => ProxyError::Vault(
+                        "the client sign-in password is gone; set it again on the Listeners tab"
+                            .into(),
+                    ),
+                    other => vault_error(other),
+                })?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| {
+                ProxyError::Vault("the client sign-in password is not valid UTF-8".into())
+            })?;
+            let auth = InboundAuth::new(inbound.username.as_str(), text)
+                .map_err(|e| ProxyError::Invalid(format!("client sign-in: {e}")))?;
+            secrets.inbound_auth = Some(auth);
         }
         if let Some(ca) = ca {
             secrets.ca_pem = Some(vault.get_secret(&ca.to_string()).map_err(vault_error)?);
@@ -737,11 +781,13 @@ impl ProxyManager {
         blocked: &BlockedHosts,
         passwords: &BTreeMap<String, Zeroizing<String>>,
         extra_listeners: &[SocketAddr],
+        guard: &Arc<SelfLoopGuard>,
     ) -> Result<RoutingState, ProxyError> {
         let mut input =
             proxy_to_routing_input(proxy, passwords, extra_listeners).map_err(invalid)?;
         self.inner.set_blocklists(&mut input, proxy, Some(blocked))?;
-        let opts = self.external_dialers(proxy)?;
+        let mut opts = self.external_dialers(proxy)?;
+        opts.self_loop_guard = Some(Arc::clone(guard));
         RoutingState::from_input(&input, opts).map_err(|e| ProxyError::Routing(e.to_string()))
     }
 
@@ -951,8 +997,16 @@ impl ProxyManager {
         let level = LogLevel::from_str(&proxy.logging.level).map_err(ProxyError::Invalid)?;
         let format = LogFormat::from_str(&proxy.logging.format).map_err(ProxyError::Invalid)?;
 
-        let secrets = self.read_secrets(proxy, true)?;
-        let state = self.compile_routing(proxy, &slot.blocked, &secrets.passwords, &extra)?;
+        let mut secrets = self.read_secrets(proxy, true)?;
+        let inbound_auth = secrets.inbound_auth.take();
+        let self_loop_guard = Arc::new(SelfLoopGuard::new());
+        let state = self.compile_routing(
+            proxy,
+            &slot.blocked,
+            &secrets.passwords,
+            &extra,
+            &self_loop_guard,
+        )?;
         let mitm_options = proxy_mitm_options(proxy).map_err(invalid)?;
         let tls_warning = mitm_options.as_ref().and_then(|o| mitm_tls_warning(&o.upstream_tls));
         let mitm = match (mitm_options, secrets.ca_pem.as_deref()) {
@@ -1019,6 +1073,13 @@ impl ProxyManager {
             access.clone().with_direction(ProxyDirection::Forward),
             logger.clone(),
         );
+        if let Some(auth) = &inbound_auth {
+            logger.info(format!(
+                "clients must sign in as {:?}; SOCKS4 clients are refused",
+                auth.username()
+            ));
+        }
+        handlers = handlers.with_auth(inbound_auth);
         if let Some(m) = &mitm {
             handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()));
         }
@@ -1033,6 +1094,7 @@ impl ProxyManager {
                 return Err(fail(ProxyError::Bind(e.to_string()), access, logger).await);
             }
         };
+        server.register_self_loop_guard(&self_loop_guard);
         let listeners: Vec<ListenerInfo> = server
             .listeners()
             .into_iter()
@@ -1061,6 +1123,7 @@ impl ProxyManager {
             baseline: proxy.clone(),
             compiled: proxy.clone(),
             routing,
+            self_loop_guard,
             saved,
             override_profile: None,
             generation: 0,
@@ -1130,7 +1193,7 @@ impl ProxyManager {
             return Err(ProxyError::NotRunning(id));
         };
         let proxy = lock(&slot.proxy).clone();
-        let (baseline, prev_saved, prev_generation, prev_override, prev_tunnels, bound, routing) = {
+        let (baseline, prev_saved, prev_generation, prev_override, prev_tunnels, bound, routing, guard) = {
             let live = lock(&slot.live);
             let live = live.as_ref().ok_or(ProxyError::NotRunning(id))?;
             (
@@ -1141,6 +1204,7 @@ impl ProxyManager {
                 live.tunnels.clone(),
                 live.bound(),
                 Arc::clone(&live.routing),
+                Arc::clone(&live.self_loop_guard),
             )
         };
         self.set_state(&slot, id, ProxyState::Reloading);
@@ -1153,7 +1217,7 @@ impl ProxyManager {
                 .map_err(invalid)
                 .and_then(|()| self.read_secrets(&proxy, false))
                 .and_then(|secrets| {
-                    self.compile_routing(&proxy, &slot.blocked, &secrets.passwords, &extra)
+                    self.compile_routing(&proxy, &slot.blocked, &secrets.passwords, &extra, &guard)
                 });
         let next = match compiled {
             Ok(state) => Arc::new(
@@ -1411,12 +1475,25 @@ impl ProxyManager {
         })
     }
 
+    /// Whether a saved Proxy or a `library` profile sends `profile`'s password to its upstream.
+    fn sends_credential(&self, library: &[UpstreamProfile], profile: &UpstreamProfile) -> bool {
+        library.iter().any(|saved| same_upstream_credential(saved, profile))
+            || self.slots().iter().any(|slot| {
+                lock(&slot.proxy).profiles.iter().any(|saved| same_upstream_credential(saved, profile))
+            })
+    }
+
     /// Test Upstream: dial `host:port` through `profile_name`'s dialer (a Tunnel's or tagged
     /// `-L` forward's included), timing it. Dial failures are `Ok` with `ok: false` and a
     /// redacted error.
+    ///
+    /// `proxy` is a draft, so nothing vouches for where it sends a password. A profile with a
+    /// password (vaulted, or from a file or environment variable) is dialed only if a saved
+    /// Proxy or one of the `library` profiles already sends that password to the same upstream.
     pub async fn test_upstream(
         &self,
         proxy: &Proxy,
+        library: &[UpstreamProfile],
         profile_name: &str,
         host: &str,
         port: u16,
@@ -1444,6 +1521,11 @@ impl ProxyManager {
                 let profile = proxy.profiles.iter().find(|p| p.name == profile_name);
                 if profile.is_none() && !profile_exists(proxy, &self.inner.tunnels, profile_name) {
                     return Err(ProxyError::UnknownProfile(profile_name.to_string()));
+                }
+                if let Some(profile) = profile.filter(|p| p.password.is_some()) {
+                    if !self.sends_credential(library, profile) {
+                        return Err(ProxyError::UnsavedCredential(profile_name.to_string()));
+                    }
                 }
                 let mut passwords = placeholder_passwords(proxy);
                 if let Some(UpstreamPasswordSource::Vault(_)) =
@@ -1645,6 +1727,10 @@ mod tests {
         proxy
     }
 
+    fn secret_ref(record: &str) -> SecretRef {
+        serde_json::from_value(json!(record)).unwrap()
+    }
+
     async fn spawn_echo() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1717,6 +1803,17 @@ mod tests {
         let mut mitm = base.clone();
         mitm.mitm = Some(MitmConfig::default());
         assert!(requires_restart(&base, &mitm));
+
+        let mut sign_in = base.clone();
+        sign_in.inbound_auth = Some(conduit_core::ProxyInboundAuth {
+            username: "alice".into(),
+            password_secret_ref: SecretRef::new(),
+        });
+        assert!(requires_restart(&base, &sign_in));
+
+        let mut private = base.clone();
+        private.block_private_networks = true;
+        assert!(!requires_restart(&base, &private));
 
         let mut logging = base.clone();
         logging.logging.level = "DEBUG".into();
@@ -1860,7 +1957,7 @@ mod tests {
         let proxy = corp_proxy(8080);
 
         let ok = manager
-            .test_upstream(&proxy, PROFILE_DIRECT, "127.0.0.1", echo.port(), TIMEOUT)
+            .test_upstream(&proxy, &[], PROFILE_DIRECT, "127.0.0.1", echo.port(), TIMEOUT)
             .await
             .unwrap();
         assert!(ok.ok, "{ok:?}");
@@ -1869,7 +1966,7 @@ mod tests {
 
         let closed = free_port();
         let refused = manager
-            .test_upstream(&proxy, PROFILE_DIRECT, "127.0.0.1", closed, TIMEOUT)
+            .test_upstream(&proxy, &[], PROFILE_DIRECT, "127.0.0.1", closed, TIMEOUT)
             .await
             .unwrap();
         assert!(!refused.ok);
@@ -1877,7 +1974,7 @@ mod tests {
 
         assert_eq!(
             manager
-                .test_upstream(&proxy, "nope", "127.0.0.1", 1, TIMEOUT)
+                .test_upstream(&proxy, &[], "nope", "127.0.0.1", 1, TIMEOUT)
                 .await,
             Err(ProxyError::UnknownProfile("nope".into()))
         );
@@ -1887,6 +1984,7 @@ mod tests {
             id: TunnelId::new(),
             name: "bastion".into(),
             hops: vec![HopEntry {
+                allow_kbd_interactive: false,
                 hop_id: "h".into(),
                 name: "h".into(),
                 host: HostProfile {
@@ -1905,13 +2003,13 @@ mod tests {
         });
         assert_eq!(
             manager
-                .test_upstream(&via, "bastion", "127.0.0.1", echo.port(), TIMEOUT)
+                .test_upstream(&via, &[], "bastion", "127.0.0.1", echo.port(), TIMEOUT)
                 .await,
             Err(ProxyError::UnknownTunnel(tunnel.id))
         );
         tunnels.upsert_tunnel(tunnel);
         let down = manager
-            .test_upstream(&via, "bastion", "127.0.0.1", echo.port(), TIMEOUT)
+            .test_upstream(&via, &[], "bastion", "127.0.0.1", echo.port(), TIMEOUT)
             .await
             .unwrap();
         assert!(!down.ok);
@@ -1925,12 +2023,196 @@ mod tests {
         let (manager, _tunnels) = manager_with(vault);
         let mut proxy = corp_proxy(8080);
         proxy.profiles[0].password = Some(UpstreamPasswordSource::Vault(SecretRef::new()));
+        manager.upsert_proxy(proxy.clone()).await.unwrap();
         assert_eq!(
             manager
-                .test_upstream(&proxy, "corp", "example.com", 80, TIMEOUT)
+                .test_upstream(&proxy, &[], "corp", "example.com", 80, TIMEOUT)
                 .await,
             Err(ProxyError::VaultLocked)
         );
+    }
+
+    #[tokio::test]
+    async fn test_upstream_sends_a_password_only_where_it_is_saved() {
+        let (manager, _tunnels) = manager_with(temp_vault());
+        // Counts connections: a refused probe must not even dial.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&dials);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        let vaulted = manager
+            .inner
+            .vault
+            .write()
+            .unwrap()
+            .put_upstream_password(b"probe-canary")
+            .unwrap();
+        let file = std::env::temp_dir().join(format!("conduit-probe-{}", Uuid::new_v4()));
+        std::fs::write(&file, "probe-canary").unwrap();
+
+        for source in [
+            UpstreamPasswordSource::Vault(secret_ref(&vaulted)),
+            UpstreamPasswordSource::File(file.clone()),
+            UpstreamPasswordSource::Env("PATH".into()),
+        ] {
+            let saved = UpstreamProfile {
+                username: Some("alice".into()),
+                password: Some(source.clone()),
+                ..upstream("corp", UpstreamKind::Http, "127.0.0.1", port)
+            };
+            let mut proxy = corp_proxy(8080);
+            proxy.profiles = vec![saved.clone()];
+            let test = |profile: UpstreamProfile, library: Vec<UpstreamProfile>| {
+                let draft = Proxy { profiles: vec![profile], ..proxy.clone() };
+                let manager = manager.clone();
+                async move {
+                    manager.test_upstream(&draft, &library, "corp", "example.com", 80, TIMEOUT).await
+                }
+            };
+            let refused = Err(ProxyError::UnsavedCredential("corp".into()));
+
+            // Nothing is saved yet.
+            assert_eq!(test(saved.clone(), vec![]).await, refused, "{source:?}");
+            manager.upsert_proxy(proxy.clone()).await.unwrap();
+            let before = dials.load(std::sync::atomic::Ordering::SeqCst);
+            let other_source = match &source {
+                UpstreamPasswordSource::Vault(_) => UpstreamPasswordSource::Vault(SecretRef::new()),
+                UpstreamPasswordSource::File(_) => UpstreamPasswordSource::File("/etc/hosts".into()),
+                UpstreamPasswordSource::Env(_) => UpstreamPasswordSource::Env("HOME".into()),
+            };
+            for changed in [
+                UpstreamProfile { host: Some("localhost".into()), ..saved.clone() },
+                UpstreamProfile { port: Some(port ^ 1), ..saved.clone() },
+                UpstreamProfile { kind: UpstreamKind::Socks5, ..saved.clone() },
+                UpstreamProfile { username: Some("mallory".into()), ..saved.clone() },
+                UpstreamProfile { username: None, ..saved.clone() },
+                UpstreamProfile { password: Some(other_source), ..saved.clone() },
+            ] {
+                assert_eq!(test(changed.clone(), vec![]).await, refused, "{changed:?}");
+            }
+            assert_eq!(dials.load(std::sync::atomic::Ordering::SeqCst), before, "a refused probe dialed");
+
+            // The saved upstream, and one only the Profile Library holds, are dialed.
+            assert!(test(saved.clone(), vec![]).await.is_ok(), "{source:?}");
+            let shared = UpstreamProfile { username: Some("bob".into()), ..saved.clone() };
+            assert_eq!(test(shared.clone(), vec![]).await, refused);
+            let library = vec![UpstreamProfile { name: "shared".into(), ..shared.clone() }];
+            assert!(test(shared, library).await.is_ok(), "{source:?}");
+            assert!(dials.load(std::sync::atomic::Ordering::SeqCst) > before);
+            manager.remove_proxy(proxy.id).await.unwrap();
+        }
+        let _ = std::fs::remove_file(file);
+    }
+
+    // ------------------------------------------------------------------ client sign-in
+
+    /// Sends `request` and returns everything up to the end of the response head.
+    async fn http_head(listen: SocketAddr, request: String) -> String {
+        let mut client = TcpStream::connect(listen).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && client.read(&mut byte).await.unwrap_or(0) == 1 {
+            head.push(byte[0]);
+        }
+        String::from_utf8(head).unwrap()
+    }
+
+    fn connect_request(target: SocketAddr, extra: &str) -> String {
+        format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{extra}\r\n")
+    }
+
+    /// The first `N` bytes a SOCKS listener answers `request` with; zeros after it hangs up.
+    async fn socks_reply<const N: usize>(listen: SocketAddr, request: &[u8]) -> [u8; N] {
+        let mut client = TcpStream::connect(listen).await.unwrap();
+        client.write_all(request).await.unwrap();
+        let mut reply = [0u8; N];
+        let _ = client.read_exact(&mut reply).await;
+        reply
+    }
+
+    #[tokio::test]
+    async fn clients_must_sign_in_when_a_proxy_asks_for_it() {
+        let (manager, _tunnels) = manager_with(temp_vault());
+        let echo = spawn_echo().await;
+        let secret = manager.inner.vault.write().unwrap().put_secret("password", b"pw").unwrap();
+        let mut proxy = corp_proxy(free_port());
+        proxy.listeners.socks_port = free_port();
+        proxy.inbound_auth = Some(conduit_core::ProxyInboundAuth {
+            username: "alice".into(),
+            password_secret_ref: secret_ref(&secret),
+        });
+        let id = proxy.id;
+        manager.upsert_proxy(proxy.clone()).await.unwrap();
+        manager.start(id).await.unwrap();
+        let http = SocketAddr::from(([127, 0, 0, 1], proxy.listeners.http_port));
+        let socks = SocketAddr::from(([127, 0, 0, 1], proxy.listeners.socks_port));
+
+        let anonymous = http_head(http, connect_request(echo, "")).await;
+        assert!(anonymous.starts_with("HTTP/1.1 407"), "{anonymous}");
+        // alice:no, then alice:pw.
+        let wrong = connect_request(echo, "Proxy-Authorization: Basic YWxpY2U6bm8=\r\n");
+        assert!(http_head(http, wrong).await.starts_with("HTTP/1.1 407"));
+        let right = connect_request(echo, "Proxy-Authorization: Basic YWxpY2U6cHc=\r\n");
+        assert!(http_head(http, right).await.starts_with("HTTP/1.1 200"));
+
+        // SOCKS5 without the username/password method, with it, and with a wrong password.
+        assert_eq!(socks_reply::<2>(socks, &[5, 1, 0]).await, [5, 0xff]);
+        assert_eq!(socks_reply::<4>(socks, b"\x05\x01\x02\x01\x05alice\x02pw").await, [5, 2, 1, 0]);
+        let refused = socks_reply::<4>(socks, b"\x05\x01\x02\x01\x05alice\x02no").await;
+        assert!(refused[..3] == [5, 2, 1] && refused[3] != 0, "{refused:?}");
+        // SOCKS4 cannot carry a password, so it is never granted (0x5a).
+        let port = echo.port().to_be_bytes();
+        let socks4 = [4, 1, port[0], port[1], 127, 0, 0, 1, 0];
+        assert_ne!(socks_reply::<2>(socks, &socks4).await[1], 0x5a);
+
+        // Changing or removing the sign-in only applies at the next start.
+        let open = Proxy { inbound_auth: None, ..proxy.clone() };
+        manager.upsert_proxy(open).await.unwrap();
+        assert!(manager.snapshot(id).unwrap().restart_required);
+        assert!(http_head(http, connect_request(echo, "")).await.starts_with("HTTP/1.1 407"));
+        manager.stop(id).await.unwrap();
+
+        // Without its password record a Proxy does not start, instead of letting everyone in.
+        manager.upsert_proxy(proxy.clone()).await.unwrap();
+        manager.inner.vault.write().unwrap().delete_secret(&secret).unwrap();
+        assert!(matches!(manager.start(id).await, Err(ProxyError::Vault(_))));
+        assert!(TcpStream::connect(http).await.is_err());
+        manager.inner.vault.write().unwrap().lock();
+        assert_eq!(manager.start(id).await, Err(ProxyError::VaultLocked));
+        assert_eq!(manager.snapshot(id).unwrap().state, ProxyState::Locked);
+    }
+
+    #[tokio::test]
+    async fn block_private_networks_and_the_self_loop_guard_refuse_dials() {
+        let (manager, _tunnels) = manager_with(temp_vault());
+        let echo = spawn_echo().await;
+        let proxy = corp_proxy(free_port());
+        let id = proxy.id;
+        manager.upsert_proxy(proxy.clone()).await.unwrap();
+        manager.start(id).await.unwrap();
+        let http = SocketAddr::from(([127, 0, 0, 1], proxy.listeners.http_port));
+        let connect = |target| http_head(http, connect_request(target, ""));
+
+        assert!(connect(echo).await.starts_with("HTTP/1.1 200"));
+        let looped = connect(http).await;
+        assert!(looped.starts_with("HTTP/1.1 5") || looped.starts_with("HTTP/1.1 403"), "{looped}");
+
+        // A reload applies the preset at once, and keeps the guard.
+        let private = Proxy { block_private_networks: true, ..proxy.clone() };
+        manager.upsert_proxy(private).await.unwrap();
+        assert!(!manager.snapshot(id).unwrap().restart_required);
+        assert!(connect(echo).await.starts_with("HTTP/1.1 403"));
+        manager.upsert_proxy(proxy).await.unwrap();
+        assert!(connect(echo).await.starts_with("HTTP/1.1 200"));
+        assert!(!connect(http).await.starts_with("HTTP/1.1 200"));
+        manager.stop_all().await;
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -2125,6 +2407,7 @@ mod tests {
             // Disabled, so acquiring records the holder without dialing SSH.
             enabled: false,
             hops: vec![HopEntry {
+                allow_kbd_interactive: false,
                 hop_id: "h".into(),
                 name: "h".into(),
                 host: HostProfile {
@@ -2383,6 +2666,7 @@ mod tests {
             id: TunnelId::new(),
             name: "bastion".into(),
             hops: vec![HopEntry {
+                allow_kbd_interactive: false,
                 hop_id: "h".into(),
                 name: "h".into(),
                 host: HostProfile {
@@ -2432,14 +2716,14 @@ mod tests {
 
         // test_upstream also accepts synthetic targets (tunnel is down → ok: false).
         let probe_t = manager
-            .test_upstream(&proxy, &t_wire, "127.0.0.1", 80, TIMEOUT)
+            .test_upstream(&proxy, &[], &t_wire, "127.0.0.1", 80, TIMEOUT)
             .await
             .unwrap();
         assert!(!probe_t.ok);
         assert_eq!(probe_t.redacted_upstream, "tunnel:bastion");
 
         let probe_f = manager
-            .test_upstream(&proxy, &f_wire, "127.0.0.1", 80, TIMEOUT)
+            .test_upstream(&proxy, &[], &f_wire, "127.0.0.1", 80, TIMEOUT)
             .await
             .unwrap();
         assert!(!probe_f.ok);

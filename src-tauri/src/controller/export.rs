@@ -18,9 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::future::Future;
 use std::sync::PoisonError;
-use std::task::{Context, Waker};
 
 use conduit_core::{
     hoist_nested_socks_block_web, migrate_v1_sessions, validate, validate_forward_preset, validate_proxy, validate_tunnel,
@@ -233,6 +231,11 @@ fn vaulted_password(profile: &UpstreamProfile) -> Option<&SecretRef> {
     }
 }
 
+/// The vault record of each Proxy's client sign-in password.
+fn client_passwords(config: &AppConfig) -> impl Iterator<Item = &SecretRef> {
+    config.proxies.iter().filter_map(|p| p.inbound_auth.as_ref()).map(|a| &a.password_secret_ref)
+}
+
 /// Every vault record the config refers to.
 fn referenced_records(config: &AppConfig) -> BTreeSet<String> {
     let mut ids: BTreeSet<String> = config.keys.iter().map(|k| k.id.to_string()).collect();
@@ -250,6 +253,7 @@ fn referenced_records(config: &AppConfig) -> BTreeSet<String> {
         ids.insert(ca.to_string());
     }
     ids.extend(all_upstream_profiles(config).filter_map(vaulted_password).map(|s| s.to_string()));
+    ids.extend(client_passwords(config).map(|s| s.to_string()));
     ids
 }
 
@@ -340,6 +344,10 @@ fn prepare_v2(config: &mut AppConfig, current_tunnels: &[TunnelId]) -> Result<()
                 forward.id = Uuid::new_v4();
                 forward_ids.insert(forward.id);
             }
+        }
+        // Backups made before this was refused may hold one; only this computer may use the bind.
+        if !tunnel.openssh.ssh_socks_bind.is_loopback() {
+            tunnel.openssh.ssh_socks_bind = OpenSshOptions::default().ssh_socks_bind;
         }
         validate_tunnel(tunnel)?;
     }
@@ -446,6 +454,13 @@ fn strip_untrusted_credentials(incoming: &mut AppConfig, current: &AppConfig) ->
             if !keep {
                 // A Proxy's MITM needs a CA, so without a trusted one it is switched off.
                 proxy.mitm = None;
+                removed += 1;
+            }
+        }
+        if let Some(auth) = proxy.inbound_auth.as_mut() {
+            if existing.and_then(|e| e.inbound_auth.as_ref()) != Some(&*auth) {
+                // Still asks for sign-in, so the Proxy does not start until a password is set.
+                auth.password_secret_ref = SecretRef::new();
                 removed += 1;
             }
         }
@@ -692,6 +707,13 @@ impl RestoredRecords {
                     }
                 }
             }
+            if let Some(auth) = proxy.inbound_auth.as_mut() {
+                let restored = self.passwords.get(&auth.password_secret_ref.to_string());
+                removed += usize::from(restored.is_none());
+                // Without its record it names one that does not exist: the Proxy still asks for
+                // sign-in, and does not start until a password is set.
+                auth.password_secret_ref = restored.cloned().unwrap_or_else(SecretRef::new);
+            }
             for profile in &mut proxy.profiles {
                 removed += self.remap_upstream(profile);
             }
@@ -882,21 +904,7 @@ impl AppController {
     fn sync_imported(&self, changed: Changed) {
         // Tunnels first: a running Proxy's reload looks up the Tunnels it routes through.
         self.sync_tunnels(changed.tunnels);
-        for proxy in changed.proxies {
-            let manager = self.proxies().clone();
-            let mut task = Box::pin(async move {
-                // A rejected reload keeps the running routing; the import still stands.
-                let _ = manager.upsert_proxy(proxy).await;
-            });
-            // A stopped Proxy is registered at once, without awaiting. A running one goes on
-            // reloading on the runtime, which a running Proxy implies there is.
-            let waker = Waker::noop();
-            if task.as_mut().poll(&mut Context::from_waker(waker)).is_pending() {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(task);
-                }
-            }
-        }
+        self.sync_proxies(changed.proxies);
     }
 
     fn current_tunnel_ids(&self) -> Vec<TunnelId> {
@@ -1027,8 +1035,8 @@ impl AppController {
         Ok(summary)
     }
 
-    /// Stores the bundle's keys and CAs, and the hop and upstream passwords `incoming` still
-    /// refers to.
+    /// Stores the bundle's keys and CAs, and the hop, client, and upstream passwords `incoming`
+    /// still refers to.
     fn restore_records(
         &self,
         incoming: &AppConfig,
@@ -1114,6 +1122,7 @@ impl AppController {
                 AuthMethod::Password { secret } => Some(secret.to_string()),
                 _ => None,
             })
+            .chain(client_passwords(incoming).map(|s| s.to_string()))
             .collect();
         for id in passwords {
             if let Some(secret) = find(&id, PASSWORD_RECORD) {
@@ -1189,6 +1198,9 @@ mod tests {
     use serde_json::{json, Value};
     use std::fs;
 
+    /// A custom program path. It must exist to be saved.
+    const TRUSTED_SSH: &str =
+        if cfg!(windows) { r"C:\Windows\System32\OpenSSH\ssh.exe" } else { "/usr/bin/ssh" };
     const PASSWORD: &str = "export-canary-password-71fe";
     const BUNDLE_PASS: &str = "Export-Canary-Bundle-Pass-a4d1";
 
@@ -1658,7 +1670,7 @@ mod tests {
     /// Gives the seeded Tunnel a custom program and both log paths.
     fn set_paths(c: &AppController, id: TunnelId) {
         let mut tun = c.config_snapshot().tunnels.into_iter().find(|s| s.id == id).unwrap();
-        tun.openssh.ssh_bin = "/opt/trusted/ssh".into();
+        tun.openssh.ssh_bin = TRUSTED_SSH.into();
         tun.logging.http_access_log = Some("/var/tmp/http.log".into());
         tun.logging.socks_log = Some("/var/tmp/socks.log".into());
         c.upsert_tunnel(tun).unwrap();
@@ -1732,7 +1744,7 @@ mod tests {
         t.import_config(&path, pass(), false).unwrap();
         let config = t.config_snapshot();
         let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
-        assert_eq!(tun.openssh.ssh_bin, "/opt/trusted/ssh");
+        assert_eq!(tun.openssh.ssh_bin, TRUSTED_SSH);
         assert_eq!(tun.logging.http_access_log, Some("/var/tmp/http.log".into()));
         assert_eq!(tun.logging.socks_log, Some("/var/tmp/socks.log".into()));
     }
@@ -1848,7 +1860,7 @@ mod tests {
             )],
             ..Tunnel::default()
         };
-        tunnel.openssh.ssh_bin = "/opt/trusted/ssh".into();
+        tunnel.openssh.ssh_bin = TRUSTED_SSH.into();
         let tunnel = c.upsert_tunnel(tunnel).unwrap();
         let proxy = Proxy {
             name: "v2-proxy".into(),
@@ -1910,7 +1922,7 @@ mod tests {
         let config = t.config_snapshot();
         let (key, ca) = (&config.keys[0].id, &config.mitm_cas[0].id);
         let tunnel = config.tunnels.iter().find(|x| x.id == v2.tunnel).unwrap();
-        assert_eq!(tunnel.openssh.ssh_bin, "/opt/trusted/ssh", "a bundle is trusted");
+        assert_eq!(tunnel.openssh.ssh_bin, TRUSTED_SSH, "a bundle is trusted");
         let auth = &tunnel.hops[0].host.auth;
         assert_eq!(auth[0], AuthMethod::Key { key: key.clone() });
         let AuthMethod::Password { secret } = &auth[1] else { panic!("hop password lost") };
@@ -1945,6 +1957,58 @@ mod tests {
         );
         assert_eq!((updated.secrets_added, updated.credentials_removed), (0, 0));
         assert_eq!(c.vault_read().record_count(), records);
+    }
+
+    #[tokio::test]
+    async fn export_client_sign_in_travels_in_a_bundle_and_fails_closed_without_one() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let secret = c.set_password_secret(None, SecretInput::new(PASSWORD)).unwrap().secret_ref;
+        let gate = Proxy {
+            name: "gate".into(),
+            listeners: conduit_core::ListenerConfig {
+                http_port: 1,
+                socks_port: 0,
+                ..conduit_core::ListenerConfig::default()
+            },
+            inbound_auth: Some(conduit_core::ProxyInboundAuth {
+                username: "alice".into(),
+                password_secret_ref: secret.clone(),
+            }),
+            ..Proxy::default()
+        };
+        let id = c.upsert_proxy(gate).await.unwrap().profile.id;
+        let (sealed, plain) = (dir.path().join("sealed.json"), dir.path().join("plain.json"));
+        assert_eq!(c.export_config(&sealed, true, pass()).unwrap().secret_count, 1);
+        c.export_config(&plain, false, None).unwrap();
+        assert!(!fs::read_to_string(&plain).unwrap().contains(PASSWORD));
+
+        // A bundle brings the password along.
+        let target_dir = TempDir::new();
+        let t = unlocked(&target_dir).await;
+        let summary = t.import_config(&sealed, pass(), false).unwrap();
+        assert_eq!((summary.secrets_added, summary.credentials_removed), (1, 0));
+        let auth = t.proxy_profile(id).unwrap().inbound_auth.unwrap();
+        assert_eq!(auth.username, "alice");
+        let record = auth.password_secret_ref.to_string();
+        assert_eq!(t.vault_read().get_secret(&record).unwrap().as_slice(), PASSWORD.as_bytes());
+
+        // A plain file cannot: the Proxy still asks for sign-in, so it does not start.
+        let fresh_dir = TempDir::new();
+        let f = unlocked(&fresh_dir).await;
+        assert_eq!(f.import_config(&plain, None, false).unwrap().credentials_removed, 1);
+        let auth = f.proxy_profile(id).unwrap().inbound_auth.unwrap();
+        assert_ne!(auth.password_secret_ref, secret);
+        assert!(f.start_proxy(id).await.is_err());
+
+        // Where the Proxy already has this exact sign-in, it is kept; an edited one is not.
+        assert_eq!(c.import_config(&plain, None, true).unwrap().credentials_removed, 0);
+        assert_eq!(c.proxy_profile(id).unwrap().inbound_auth.unwrap().password_secret_ref, secret);
+        edit_json(&plain, |v| {
+            v["config"]["proxies"][0]["inbound_auth"]["username"] = json!("mallory");
+        });
+        assert_eq!(c.import_config(&plain, None, true).unwrap().credentials_removed, 1);
+        assert_ne!(c.proxy_profile(id).unwrap().inbound_auth.unwrap().password_secret_ref, secret);
     }
 
     #[tokio::test]

@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import type { MitmConfig, Proxy, SessionProfile, Tunnel } from "./types.ts";
 import {
   FORWARD_TARGET_PREFIX,
+  NO_PASSWORD,
   TUNNEL_TARGET_PREFIX,
+  credentialError,
   denylistedFlag,
   filterRuleError,
   forwardTarget,
@@ -35,6 +37,7 @@ function validProfile(): SessionProfile {
     engine: "Russh",
     hops: [
       {
+        allow_kbd_interactive: false,
         hop_id: "hop-1",
         name: "",
         host: {
@@ -370,6 +373,7 @@ function validProxy(): Proxy {
     autostart: false,
     source: "managed",
     listeners: { bind: "127.0.0.1", http_port: 3128, socks_port: 1080, max_connections: 4096 },
+    inbound_auth: null,
     network: { connect_timeout: 10, tcp_keepalive: 60, tcp_keepalive_interval: 10, tcp_keepalive_retries: 5 },
     profiles: [
       { name: "corp", kind: { type: "http" }, host: "192.0.2.80", port: 8080, username: null, password: { vault: "00000000-0000-4000-8000-0000000000aa" }, bypass: [], color: null },
@@ -381,11 +385,32 @@ function validProxy(): Proxy {
       rules: [{ host_wildcard: "*.corp.example", match_all: false, disabled: false, target: ["corp", "direct"] }],
     },
     filter: "off",
+    block_private_networks: false,
     socks_block_web: false,
     mitm: null,
     logging: { level: "INFO", format: "text", http_access_log: null, socks_log: null },
   };
 }
+
+describe("client sign-in", () => {
+  const withAuth = (username: string, password_secret_ref = "00000000-0000-4000-8000-0000000000bb") =>
+    proxyErrors({ ...validProxy(), inbound_auth: { username, password_secret_ref } }, [TUNNEL_ID]);
+
+  test("needs a user name and a saved password", () => {
+    assert.deepEqual(withAuth("alice"), {});
+    assert.ok(withAuth("")["listeners.auth_username"]);
+    assert.ok(withAuth("a:b")["listeners.auth_username"]);
+    assert.ok(withAuth("alice", NO_PASSWORD)["listeners.auth_password"]);
+  });
+
+  test("credentials follow the engine's limits, counted in bytes", () => {
+    assert.equal(credentialError("password", "p:w é"), null);
+    assert.equal(credentialError("password", "a".repeat(255)), null);
+    assert.ok(credentialError("password", "é".repeat(128)));
+    assert.ok(credentialError("password", "tab\there"));
+    assert.ok(credentialError("password", ""));
+  });
+});
 
 describe("tunnelErrors", () => {
   test("accepts a tunnel without listeners", () => {
@@ -410,6 +435,29 @@ describe("tunnelErrors", () => {
     assert.ok(tunnelErrors({ ...t, keepalive: delays })["keepalive.reconnect_initial_delay"]);
     assert.ok(tunnelErrors({ ...t, keepalive: { ...t.keepalive, tcp_keepalive_retries: 0 } })["keepalive.tcp_keepalive_retries"]);
     assert.ok(tunnelErrors({ ...t, keepalive: { ...t.keepalive, ip_version: "5" } })["keepalive.ip_version"]);
+  });
+
+  test("only takes ssh, or the full path of a program named ssh", () => {
+    const t = validTunnel();
+    const error = (ssh_bin: string, engine: Tunnel["engine"] = "OpenSsh") =>
+      tunnelErrors({ ...t, engine, openssh: { ...t.openssh, ssh_bin } })["openssh.ssh_bin"];
+    for (const bin of ["ssh", "ssh.exe", "/usr/bin/ssh", "/ssh", "C:\\Windows\\System32\\OpenSSH\\SSH.EXE"]) {
+      assert.equal(error(bin), undefined, bin);
+    }
+    for (const bin of ["/bin/sh", "python3", "./ssh", "bin/ssh", "../ssh", "/usr/sbin/sshd", "/opt/my-ssh", "cmd.exe"]) {
+      assert.ok(error(bin), bin);
+      assert.ok(error(bin, "Russh"), bin);
+    }
+    assert.ok(error(""));
+    assert.equal(error("", "Russh"), undefined);
+  });
+
+  test("keeps ssh's own SOCKS listener on this computer", () => {
+    const t = validTunnel();
+    const error = (ssh_socks_bind: string) =>
+      tunnelErrors({ ...t, openssh: { ...t.openssh, ssh_socks_bind } })["openssh.ssh_socks_bind"];
+    for (const bind of ["127.0.0.1", "127.0.0.2", "::1"]) assert.equal(error(bind), undefined, bind);
+    for (const bind of ["0.0.0.0", "::", "192.0.2.1", "localhost"]) assert.ok(error(bind), bind);
   });
 
   test("checks reverse filters", () => {

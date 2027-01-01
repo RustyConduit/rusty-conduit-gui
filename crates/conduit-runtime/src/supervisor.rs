@@ -477,7 +477,9 @@ pub(crate) fn classify_openssh(error: OpenSshError) -> LinkError {
         error @ (OpenSshError::AuthFailed(_)
         | OpenSshError::HostKeyChanged(_)
         | OpenSshError::HostKeyUnknown(_)) => LinkError::Attention(error.to_string()),
-        error @ OpenSshError::BinaryUnsupported(_) => LinkError::Fatal(error.to_string()),
+        error @ (OpenSshError::BinaryUnsupported(_) | OpenSshError::BindNotLoopback(_)) => {
+            LinkError::Fatal(error.to_string())
+        }
         OpenSshError::Io(io) if is_setup_failure(io.kind()) => {
             LinkError::Fatal(format!("OpenSSH session setup failed: {io}"))
         }
@@ -556,6 +558,7 @@ pub(crate) fn supervisor_hops(
                 port: hop.host.port,
                 user: hop.host.user.clone(),
                 password,
+                allow_kbd_interactive: hop.allow_kbd_interactive,
                 agent,
             })
         })
@@ -939,6 +942,7 @@ mod tests {
     fn probe_store_demotes_only_pins_without_a_usable_key() {
         use conduit_core::{HostKeyRecord, HostProfile, Timestamp};
         let hop = |id: &str| conduit_core::HopEntry {
+            allow_kbd_interactive: false,
             hop_id: id.into(),
             host: HostProfile {
                 host: "h".into(),

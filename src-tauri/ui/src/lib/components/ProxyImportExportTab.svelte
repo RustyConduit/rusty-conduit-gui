@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ApiError, api, errorMessage } from "../api";
   import { NEW_SESSION_ID, store } from "../stores.svelte";
-  import type { AirSwitchPreview, CliTomlFormat, Proxy, TomlExportResult } from "../types";
+  import type { AirSwitchPreview, CliTomlFormat, PickedFile, Proxy, TomlExportResult } from "../types";
   import BrowseButton from "./BrowseButton.svelte";
 
   const uid = $props.id();
@@ -17,8 +17,6 @@
   const MIN_DEBOUNCE_MS = 250;
   const MAX_DEBOUNCE_MS = 10_000;
 
-  /** A relative path would land in the app's working directory, and `~` is not expanded. */
-  const isAbsolutePath = (path: string) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
   const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
   const draft = $derived(store.proxyDraft as Proxy);
@@ -36,15 +34,15 @@
   );
 
   // External TOML link.
-  let linkPath = $state("");
+  let linkFile = $state.raw<PickedFile | null>(null);
   let debounceMs = $state(500);
   // Export.
   let exportFormat = $state<CliTomlFormat>("rusty-conduit-switch");
-  let exportPath = $state("");
+  let exportFile = $state.raw<PickedFile | null>(null);
   let exported = $state.raw<TomlExportResult | null>(null);
   let copied = $state(false);
   // AirSwitch import into this Proxy.
-  let bakPath = $state("");
+  let bakFile = $state.raw<PickedFile | null>(null);
   let bakPreview = $state.raw<AirSwitchPreview | null>(null);
 
   let busy = $state<"link" | "export" | "import" | null>(null);
@@ -82,12 +80,8 @@
 
   function link(event: SubmitEvent) {
     event.preventDefault();
-    if (blockedReason || busy || !proxyId) return;
-    const file = linkPath.trim();
-    if (!isAbsolutePath(file)) {
-      errors = { ...errors, link: "Enter a full file path." };
-      return;
-    }
+    if (blockedReason || busy || !proxyId || !linkFile) return;
+    const { token } = linkFile;
     const ms = Math.round(Number(debounceMs));
     if (!Number.isFinite(ms) || ms < MIN_DEBOUNCE_MS || ms > MAX_DEBOUNCE_MS) {
       errors = { ...errors, link: `Debounce must be ${MIN_DEBOUNCE_MS}–${MAX_DEBOUNCE_MS} ms.` };
@@ -95,7 +89,7 @@
     }
     const id = proxyId;
     void run("link", async () => {
-      const result = await api.linkProxyExternalToml(id, file, ms);
+      const result = await api.linkProxyExternalToml(id, token, ms);
       await store.applyProxySourceChange(result);
       messages = { ...messages, link: `Linked.${reloadNote(result.reloaded, result.reload_error)}` };
     });
@@ -151,18 +145,14 @@
 
   function saveToml(event: SubmitEvent) {
     event.preventDefault();
-    if (!saved || busy || !proxyId) return;
-    const file = exportPath.trim();
-    if (!isAbsolutePath(file)) {
-      errors = { ...errors, export: "Enter a full file path." };
-      return;
-    }
+    if (!saved || busy || !proxyId || !exportFile) return;
+    const { token, displayName } = exportFile;
     const id = proxyId;
     const format = exportFormat;
     void run("export", async () => {
-      const result = await api.exportProxyToml(id, format, file);
+      const result = await api.exportProxyToml(id, format, token);
       exported = result;
-      messages = { ...messages, export: `Saved to ${result.path ?? file} (owner-only).` };
+      messages = { ...messages, export: `Saved to ${result.path ?? displayName} (owner-only).` };
     });
   }
 
@@ -170,27 +160,23 @@
 
   function previewBak(event: SubmitEvent) {
     event.preventDefault();
-    if (busy) return;
-    const file = bakPath.trim();
-    if (!isAbsolutePath(file)) {
-      errors = { ...errors, import: "Enter a full file path." };
-      return;
-    }
+    if (busy || !bakFile) return;
+    const { token } = bakFile;
     bakPreview = null;
     void run("import", async () => {
-      bakPreview = await api.previewAirswitchImport(file);
+      bakPreview = await api.previewAirswitchImport(token);
     });
   }
 
   function commitBak() {
-    if (blockedReason || busy || !proxyId || !bakPreview) return;
+    if (blockedReason || busy || !proxyId || !bakPreview || !bakFile) return;
     const id = proxyId;
-    const file = bakPath.trim();
+    const { token } = bakFile;
     const needsVault = bakPreview.extracted_password_count > 0;
     const importNow = () =>
       void run("import", async () => {
         try {
-          const result = await api.commitAirswitchImport(file, null, id);
+          const result = await api.commitAirswitchImport(token, null, id);
           await store.openImported(result.proxy);
           bakPreview = null;
           messages = {
@@ -221,19 +207,21 @@
         Read this Proxy's settings from a CLI <code>config.toml</code>. Edits made to the file outside the app
         are applied live. Its name, enabled, autostart, and MITM settings stay in the app.
       </p>
-      <div class="field">
-        <label for={`${uid}-link-path`}>File</label>
-        <div class="inline-form">
-          <input id={`${uid}-link-path`} bind:value={linkPath} spellcheck="false" placeholder="Choose a config.toml" />
-          <BrowseButton mode="open" title="Link TOML file" filters={TOML_FILES} onPick={(path) => (linkPath = path)} />
-        </div>
-      </div>
+      <BrowseButton
+        mode="open"
+        title="Link TOML file"
+        label="File"
+        placeholder="Choose a config.toml"
+        filters={TOML_FILES}
+        file={linkFile}
+        onPick={(file) => (linkFile = file)}
+      />
       <label class="field">
         <span>Debounce <small class="muted">ms, {MIN_DEBOUNCE_MS}–{MAX_DEBOUNCE_MS}</small></span>
         <input type="number" min={MIN_DEBOUNCE_MS} max={MAX_DEBOUNCE_MS} step="50" bind:value={debounceMs} />
       </label>
       <div class="form-actions">
-        <button type="submit" class="primary" disabled={!!blockedReason || busy !== null || !linkPath.trim()}>
+        <button type="submit" class="primary" disabled={!!blockedReason || busy !== null || !linkFile}>
           Link to External TOML
         </button>
       </div>
@@ -286,21 +274,18 @@
     <button onclick={copyToml} disabled={!saved || busy !== null}>{copied ? "Copied" : "Copy TOML"}</button>
   </div>
   <form onsubmit={saveToml} autocomplete="off">
-    <div class="field">
-      <label for={`${uid}-export-path`}>Save to file</label>
-      <div class="inline-form">
-        <input id={`${uid}-export-path`} bind:value={exportPath} spellcheck="false" placeholder="Choose where to save" />
-        <BrowseButton
-          mode="save"
-          title="Save CLI config"
-          defaultPath={exportPath.trim() || "config.toml"}
-          filters={TOML_FILES}
-          onPick={(path) => (exportPath = path)}
-        />
-      </div>
-    </div>
+    <BrowseButton
+      mode="save"
+      title="Save CLI config"
+      label="Save to file"
+      placeholder="Choose where to save"
+      defaultName={exportFile?.displayName ?? "config.toml"}
+      filters={TOML_FILES}
+      file={exportFile}
+      onPick={(file) => (exportFile = file)}
+    />
     <div class="form-actions">
-      <button type="submit" disabled={!saved || busy !== null || !exportPath.trim()}>Save to File…</button>
+      <button type="submit" disabled={!saved || busy !== null || !exportFile}>Save to File</button>
     </div>
   </form>
   {#if !saved}<p class="muted">Save this Proxy first.</p>{:else if store.proxyDirty}<p class="muted">Unsaved changes are not included.</p>{/if}
@@ -327,29 +312,20 @@
     <code>.bak</code>. Listeners, MITM, logging, and filter settings stay. Inline passwords are stored in the Vault.
   </p>
   <form onsubmit={previewBak} autocomplete="off">
-    <div class="field">
-      <label for={`${uid}-bak-path`}>File</label>
-      <div class="inline-form">
-        <input
-          id={`${uid}-bak-path`}
-          bind:value={bakPath}
-          oninput={() => (bakPreview = null)}
-          spellcheck="false"
-          placeholder="Choose a .bak file"
-        />
-        <BrowseButton
-          mode="open"
-          title="Open extension backup"
-          filters={BAK_FILES}
-          onPick={(path) => {
-            bakPath = path;
-            bakPreview = null;
-          }}
-        />
-      </div>
-    </div>
+    <BrowseButton
+      mode="open"
+      title="Open extension backup"
+      label="File"
+      placeholder="Choose a .bak file"
+      filters={BAK_FILES}
+      file={bakFile}
+      onPick={(file) => {
+        bakFile = file;
+        bakPreview = null;
+      }}
+    />
     <div class="form-actions">
-      <button type="submit" disabled={busy !== null || !bakPath.trim()}>Preview</button>
+      <button type="submit" disabled={busy !== null || !bakFile}>Preview</button>
     </div>
   </form>
   {#if bakPreview}

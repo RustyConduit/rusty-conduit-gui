@@ -338,6 +338,7 @@ impl Fixture {
 
     fn hop(&self, node: &Node) -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: HOP_ID.into(),
             name: HOP_ID.into(),
             host: HostProfile {
@@ -1027,7 +1028,7 @@ fn route_tester_and_test_upstream_against_live_listeners() {
         // Test Upstream through the live upstream proxy and direct.
         let up = f
             .proxies
-            .test_upstream(&p, UPSTREAM, "127.0.0.1", ruled, DIAL_TIMEOUT)
+            .test_upstream(&p, &[], UPSTREAM, "127.0.0.1", ruled, DIAL_TIMEOUT)
             .await
             .unwrap();
         assert!(up.ok, "{up:?}");
@@ -1040,14 +1041,14 @@ fn route_tester_and_test_upstream_against_live_listeners() {
         .await;
         let direct = f
             .proxies
-            .test_upstream(&p, DIRECT, "127.0.0.1", other, DIAL_TIMEOUT)
+            .test_upstream(&p, &[], DIRECT, "127.0.0.1", other, DIAL_TIMEOUT)
             .await
             .unwrap();
         assert!(direct.ok, "{direct:?}");
         let closed = free_port().await;
         let refused = f
             .proxies
-            .test_upstream(&p, DIRECT, "127.0.0.1", closed, DIAL_TIMEOUT)
+            .test_upstream(&p, &[], DIRECT, "127.0.0.1", closed, DIAL_TIMEOUT)
             .await
             .unwrap();
         assert!(!refused.ok);
@@ -1056,7 +1057,7 @@ fn route_tester_and_test_upstream_against_live_listeners() {
         // Test Upstream through the Tunnel: refused while down, ok once connected.
         let down = f
             .proxies
-            .test_upstream(&p, BASTION, "127.0.0.1", tunneled, DIAL_TIMEOUT)
+            .test_upstream(&p, &[], BASTION, "127.0.0.1", tunneled, DIAL_TIMEOUT)
             .await
             .unwrap();
         assert!(!down.ok, "{down:?}");
@@ -1065,14 +1066,14 @@ fn route_tester_and_test_upstream_against_live_listeners() {
         f.until_tunnel(bastion, SessionState::Connected).await;
         let through = f
             .proxies
-            .test_upstream(&p, BASTION, "127.0.0.1", tunneled, DIAL_TIMEOUT)
+            .test_upstream(&p, &[], BASTION, "127.0.0.1", tunneled, DIAL_TIMEOUT)
             .await
             .unwrap();
         assert!(through.ok, "{through:?}");
         assert_eq!(node.hosts(), vec!["127.0.0.1".to_string()]);
         assert_eq!(
             f.proxies
-                .test_upstream(&p, "nope", "127.0.0.1", other, DIAL_TIMEOUT)
+                .test_upstream(&p, &[], "nope", "127.0.0.1", other, DIAL_TIMEOUT)
                 .await,
             Err(ProxyError::UnknownProfile("nope".into()))
         );

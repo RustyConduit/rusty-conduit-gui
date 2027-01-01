@@ -261,6 +261,10 @@ pub struct HopEntry {
     pub hop_id: String,
     pub name: String,
     pub host: HostProfile,
+    /// OpenSSH engine only: also send the saved password to a server that asks for it through
+    /// keyboard-interactive (PAM) login. Off, because such a prompt is free text the server chooses.
+    #[serde(default)]
+    pub allow_kbd_interactive: bool,
 }
 
 // ---------------------------------------------------------------------------

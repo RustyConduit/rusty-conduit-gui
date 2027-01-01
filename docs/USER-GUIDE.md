@@ -37,6 +37,23 @@ For the full list descriptions and server/Docker setups, see the [Blocklists gui
 
 ---
 
+## Access control
+
+- **Require sign-in** (Proxy, **Listeners** tab): apps must send a user name and password. It works for HTTP and SOCKS5 clients; SOCKS4 has no passwords, so SOCKS4 clients are refused. The password is kept in the encrypted vault, so a Proxy that needs it waits while the vault is locked and does not start when the password is gone. It travels unencrypted between the app and the Proxy, so it is no protection on a network you do not trust.
+- **Block private/local networks** (Proxy, **Filter** tab): refuses loopback, private, link-local, and other local ranges. Allow rules then become exceptions to this block. With an **Allowlist** that means every public destination is allowed as well, so do not combine the two to restrict a Proxy to your list.
+- A backup without secrets, and a CLI `config.toml`, do not carry the sign-in password. After restoring such a backup, set the password again. An imported `config.toml` with an `[auth]` table needs **Require sign-in** turned on by hand.
+
+> [!WARNING]
+> **Downgrading to v1.6.1 or older:** those versions do not know these two settings. Proxies then accept every client and reach private networks again.
+
+### OpenSSH engine
+
+- The ssh program must be `ssh`, or the full path of a program named `ssh` (`ssh.exe` on Windows). A wrapper script must start the real `ssh` with `exec`.
+- The internal SOCKS bind must be a loopback address, such as `127.0.0.1`.
+- A server that takes a password only through a PAM (keyboard-interactive) prompt needs **Answer PAM prompts with the saved password** on that hop.
+
+---
+
 ## Live updates, restarts, and backups
 
 - **Live updates:** Daily blocklist refreshes and edits to a linked External TOML file apply to a running Proxy without dropping open connections. Saving edits inside the Manage Window restarts the edited Proxy.

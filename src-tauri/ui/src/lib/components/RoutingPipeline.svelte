@@ -33,6 +33,9 @@
   const filterSummary = $derived.by(() => {
     const lists = proxy.block_lists ?? [];
     const mode = filterMode(proxy.filter, lists);
+    if (proxy.block_private_networks && (mode === "off" || mode === "allow")) {
+      return { label: "No private networks", active: true };
+    }
     if (mode === "off") return { label: "Pass-through", active: false };
     if (lists.length > 0) return { label: `${lists.length} blocklist${lists.length === 1 ? "" : "s"}`, active: true };
     if (mode === "allow") return { label: "Allowlist", active: true };
