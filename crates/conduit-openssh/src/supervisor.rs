@@ -30,6 +30,9 @@ use crate::runtime_dir::{write_private_file, RuntimeDir};
 const WORKER_NAME: &str = "conduit-worker";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long `ssh` must keep running after its SOCKS port answers. If `ssh` loses the port to
+/// another listener, that listener answers the probe while `ssh` is still exiting.
+const SOCKS_READY_GRACE: Duration = Duration::from_millis(150);
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// A longer stderr line is split, so a child cannot grow this buffer without limit.
 const MAX_STDERR_LINE: u64 = 8 * 1024;
@@ -439,6 +442,7 @@ impl OpenSshSupervisor {
 
         let (state_tx, state) = watch::channel(TunnelState::Connecting);
         let deadline = Instant::now() + startup_timeout;
+        let mut answered = false;
         loop {
             if let Some(status) = child.try_wait()? {
                 let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
@@ -447,8 +451,14 @@ impl OpenSshSupervisor {
                 let _ = state_tx.send(TunnelState::Disconnected(error.to_string()));
                 return Err(error);
             }
-            if probe_socks(socks_addr).await {
+            if answered {
                 break;
+            }
+            if probe_socks(socks_addr).await {
+                // Ready only if `ssh` is still running after the grace period.
+                answered = true;
+                tokio::time::sleep(SOCKS_READY_GRACE).await;
+                continue;
             }
             if Instant::now() >= deadline {
                 let _ = child.kill().await;
@@ -659,5 +669,66 @@ mod tests {
             matches!(error, OpenSshError::BinaryUnsupported(_)),
             "{error}"
         );
+    }
+
+    /// Starts a session whose `ssh` exits, after printing `stderr`, as soon as another listener
+    /// on its SOCKS port has answered the readiness probe.
+    #[cfg(unix)]
+    async fn start_with_a_foreign_listener(stderr: &str) -> OpenSshError {
+        use std::io::{Read, Write};
+        let dir = RuntimeDir::create().unwrap();
+        let ssh_bin = dir.path().join("ssh");
+        let gate = dir.path().join("gate");
+        // The script waits on the FIFO until the listener below closes it.
+        let script = format!(
+            "[ \"$1\" = -V ] && {{ echo OpenSSH_9.9p1; exit; }}\n\
+             mkfifo '{0}'\nread -r _ < '{0}'\necho '{stderr}' >&2\nexit 7",
+            gate.display()
+        );
+        crate::binary::write_test_script(&ssh_bin, &script);
+
+        let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        let listener = std::thread::spawn(move || {
+            let give_up = Instant::now() + Duration::from_secs(5);
+            while !gate.exists() {
+                assert!(Instant::now() < give_up, "the fake ssh did not start");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let listener = std::net::TcpListener::bind(address).unwrap();
+            let gate = std::fs::OpenOptions::new().write(true).open(gate).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read_exact(&mut [0u8; 3]).unwrap();
+            stream.write_all(&[5, 0]).unwrap();
+            drop(gate);
+        });
+
+        let mut options = options(ssh_bin.to_str().unwrap());
+        options.worker_bin = Some("/bin/sh".into());
+        options.socks_port = address.port();
+        options.hops.push(SupervisorHop {
+            hop_id: "h1".into(),
+            host: "127.0.0.1".into(),
+            port: 22,
+            user: "alice".into(),
+            password: None,
+            agent: None,
+        });
+        let error = OpenSshSupervisor::start(options).await.unwrap_err();
+        listener.join().unwrap();
+        error
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn supervisor_is_not_ready_when_ssh_exits_during_the_grace_period() {
+        let error = start_with_a_foreign_listener("bind: Address already in use").await;
+        assert!(
+            matches!(&error, OpenSshError::ProcessExited(status) if status.contains('7')),
+            "{error}"
+        );
+        let error = start_with_a_foreign_listener("u@h: Permission denied (password).").await;
+        assert!(matches!(error, OpenSshError::AuthFailed(_)), "{error}");
     }
 }

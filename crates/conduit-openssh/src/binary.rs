@@ -158,9 +158,13 @@ fn resolve(ssh_bin: &str) -> Option<PathBuf> {
 }
 
 /// OpenSSH prints its version to stderr. A binary that hangs is killed after a timeout.
+///
+/// The path is user-chosen, so the binary gets only the allowlisted environment a session would.
 fn version_output(path: &Path) -> std::io::Result<String> {
     let mut child = Command::new(path)
         .arg("-V")
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| crate::env::is_allowed(name)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -181,6 +185,20 @@ fn version_output(path: &Path) -> std::io::Result<String> {
     let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stdout));
     Ok(text)
+}
+
+/// Writes an executable `/bin/sh` script. A child process writes it, because running a file that
+/// this process has just written can fail with `ETXTBSY` while another test thread forks.
+#[cfg(all(test, unix))]
+pub(crate) fn write_test_script(path: &Path, body: &str) {
+    let status = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 700 "$0""#)
+        .arg(path)
+        .arg(body)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[cfg(test)]
@@ -254,6 +272,32 @@ mod tests {
         assert_eq!(info.resolved_path.as_deref(), Some("/usr/bin/ssh"));
         assert!(info.version_raw.unwrap().contains("OpenSSH_"));
         assert!(info.major.is_some() && info.minor.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_probe_hides_the_ambient_environment() {
+        const SECRET: &str = "CONDUIT_PROBE_SECRET";
+        // Runs itself again with the secret set, so other tests' environment is not changed.
+        if std::env::var_os(SECRET).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "binary::tests::version_probe_hides_the_ambient_environment"])
+                .env(SECRET, "canary")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let dir = crate::runtime_dir::RuntimeDir::create().unwrap();
+        let path = dir.path().join("ssh");
+        write_test_script(&path, "echo \"arg=$1\"\necho \"PATH=$PATH\"\nenv");
+        let text = version_output(&path).unwrap();
+        assert!(text.contains("arg=-V\n"), "{text}");
+        let search = std::env::var("PATH").unwrap();
+        assert!(text.contains(&format!("PATH={search}\n")), "{text}");
+        assert!(!text.contains(SECRET) && !text.contains("canary"), "{text}");
     }
 
     #[test]
