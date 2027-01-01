@@ -1,10 +1,10 @@
 # phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 
-- Status: needs-human — reason: sub-task 2 requires timestampUrl 'https://timestamp.digicert.com', but that host does not accept connections on port 443 (4 attempts: connect failed/timed out; port 80 open and returns a Granted RFC 3161 reply; HTTPS to www.digicert.com and github.com works). Making the change would likely break signed Windows release builds. Should the plan keep http://timestamp.digicert.com (and fix Done when, sub-task 2 and Verify), or name another timestamp server that supports HTTPS?
+- Status: todo
 - Owner: executor
 - Depends on: phase-0004
-- Goal: Pin every external GitHub Action in `ci.yml` and `release.yml` to its verified 40-char commit SHA, remove `Swatinem/rust-cache` from the `release.yml` `package` job, and switch the Windows Authenticode `timestampUrl` to HTTPS.
-- Done when: Every external `uses:` line in `.github/workflows/{ci,release}.yml` is pinned to a 40-char SHA, `release.yml` has zero `Swatinem/rust-cache` steps and uses `https://timestamp.digicert.com`, YAML parses cleanly, and all `scripts/validate-release-config.py` checks hold.
+- Goal: Pin every external GitHub Action in `ci.yml` and `release.yml` to its verified 40-char commit SHA, remove build/npm caching from the `release.yml` `package` job, and switch the Windows Authenticode `timestampUrl` to a verified HTTPS RFC 3161 TSA (`https://timestamp.sectigo.com`).
+- Done when: Every external `uses:` line in `.github/workflows/{ci,release}.yml` is pinned to a 40-char SHA, `release.yml` has zero `Swatinem/rust-cache` steps and no `cache: npm` in `package` and uses `https://timestamp.sectigo.com`, YAML parses cleanly, and all `scripts/validate-release-config.py` checks hold.
 - Pattern to follow: `../rusty-conduit-engine/.github/workflows/cli-release.yml` (40-char SHA pins with `# vN` comments and no `Swatinem/rust-cache` in release build jobs).
 
 ## Context
@@ -17,6 +17,7 @@
   - `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8`
 - Keep `./.github/workflows/ci.yml` as a local reusable workflow call in `release.yml`'s `verify` job (`scripts/validate-release-config.py` requires `verify.uses == "./.github/workflows/ci.yml"`).
 - `scripts/validate-release-config.py` uses `import yaml` (PyYAML), which may not be installed in the local system Python; verify YAML syntax and all workflow assertions using `ruby -ryaml` (standard on macOS) AND run `python3 scripts/validate-release-config.py` if PyYAML is present, recording both outcomes honestly in `## Evidence`.
+- Planner decision (escalation resolved): `https://timestamp.digicert.com` does not serve port 443. Use `https://timestamp.sectigo.com` instead (live RFC 3161 SHA-256 query verified `Status: Granted.` from Sectigo Public Time Stamping Signer R37 over TLS). Also remove `cache: npm` and `cache-dependency-path` from `setup-node` in `release.yml`'s `package` job so release builds restore zero cache alongside signing secrets.
 
 ## Scope
 - In: `.github/workflows/ci.yml`, `.github/workflows/release.yml`
@@ -24,7 +25,7 @@
 
 ## Sub-tasks
 1. [done] In `.github/workflows/ci.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-node`, `actions/setup-python`, `Swatinem/rust-cache`) without altering any job names, triggers, matrix, or commands — done when: zero unpinned external `uses:` lines remain in `.github/workflows/ci.yml`.
-2. [ongoing] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step from the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.digicert.com'` — done when: zero unpinned external `uses:` lines remain, `Swatinem/rust-cache` does not appear in `release.yml`, and `http://timestamp.digicert.com` does not appear in `release.yml`.
+2. [todo] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step and `cache: npm`/`cache-dependency-path` from `setup-node` in the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.sectigo.com'` — done when: zero unpinned external `uses:` lines remain, neither `rust-cache` nor `cache: npm` appears in `release.yml`, and `timestampUrl` is `'https://timestamp.sectigo.com'`.
 3. [todo] Verify both workflow files parse cleanly with `ruby -ryaml`, check that every external `uses:` matches `@[0-9a-f]{40}`, confirm every job/command invariant checked by `scripts/validate-release-config.py` still holds, and run `python3 scripts/validate-release-config.py` if PyYAML is available (otherwise run its non-PyYAML checks directly via python3 and note PyYAML absence in `## Evidence`) — done when: the `## Verify` command exits 0.
 
 ## Verify
@@ -42,8 +43,9 @@ ruby -ryaml -e '
 end
 rel = File.read(".github/workflows/release.yml")
 raise "rust-cache still in release.yml" if rel.include?("rust-cache")
+raise "npm cache still in release.yml" if rel.include?("cache: npm")
 raise "http timestampUrl still in release.yml" if rel.include?("http://timestamp.digicert.com")
-raise "missing https timestampUrl" unless rel.include?("https://timestamp.digicert.com")
+raise "missing https timestampUrl" unless rel.include?("https://timestamp.sectigo.com")
 puts "GUI_WORKFLOWS_OK"
 '
 ```
@@ -57,6 +59,7 @@ puts "GUI_WORKFLOWS_OK"
 - sub-task 1: pinned all 6 external `uses:` lines in ci.yml to the planned SHAs with `# vN` comments
 - sub-task 2 (partial): pinned all 7 remaining external `uses:` lines in release.yml and deleted the `Cache Rust builds` step; left `timestampUrl` on http because the HTTPS endpoint does not accept connections
 - escalated: timestampUrl decision needed; sub-task 3 not started as such, but its checks were run on the partial work (see Evidence)
+- planner resolved escalation: switch timestampUrl to verified HTTPS RFC 3161 endpoint https://timestamp.sectigo.com and also remove `cache: npm` from `release.yml`'s `package` job; returned phase-0005 and sub-task 2 to todo
 
 ## Evidence
 - (append-only: command → observed result)
