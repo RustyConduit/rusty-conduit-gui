@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0001 done
-- Next role: planner
-- Next action: review phase-0001 and continue
-- Last verified evidence: phase-0001 Verify block exit 0 (conduit-core, conduit-openssh, clippy, frontend check/test/build)
+- Current position: phase-0002 delegated
+- Next role: executor
+- Next action: execute phase-0002
+- Last verified evidence: planner verified phase-0001 Verify block exit 0 (conduit-core 189, conduit-openssh 60+7, clippy, frontend 149 + build)
 - Blockers: none
 
 ## Review
@@ -49,3 +49,4 @@
 - user approved Gates A-C; created isolated branch goal/20270101-gui-zero-ux-security from main@a2a65dcb429408c81ebdba9f714e7d90d4fc551b
 - began execution; delegated phase-0001 to herdr-subagent claude (opus, effort=high)
 - phase-0001 done; its Verify block exits 0
+- planner accepted phase-0001 and delegated phase-0002 to herdr-subagent claude (opus, effort=high)
