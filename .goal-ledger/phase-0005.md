@@ -1,0 +1,58 @@
+# phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
+
+- Status: todo
+- Owner: executor
+- Depends on: phase-0004
+- Goal: Pin every external GitHub Action in `ci.yml` and `release.yml` to its verified 40-char commit SHA, remove `Swatinem/rust-cache` from the `release.yml` `package` job, and switch the Windows Authenticode `timestampUrl` to HTTPS.
+- Done when: Every external `uses:` line in `.github/workflows/{ci,release}.yml` is pinned to a 40-char SHA, `release.yml` has zero `Swatinem/rust-cache` steps and uses `https://timestamp.digicert.com`, YAML parses cleanly, and all `scripts/validate-release-config.py` checks hold.
+- Pattern to follow: `../rusty-conduit-engine/.github/workflows/cli-release.yml` (40-char SHA pins with `# vN` comments and no `Swatinem/rust-cache` in release build jobs).
+
+## Context
+- Verified 40-char commit SHAs (already resolved via `git ls-remote` and confirmed HTTP 200):
+  - `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7`
+  - `actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7`
+  - `actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7`
+  - `Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2`
+  - `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7`
+  - `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8`
+- Keep `./.github/workflows/ci.yml` as a local reusable workflow call in `release.yml`'s `verify` job (`scripts/validate-release-config.py` requires `verify.uses == "./.github/workflows/ci.yml"`).
+- `scripts/validate-release-config.py` uses `import yaml` (PyYAML), which may not be installed in the local system Python; verify YAML syntax and all workflow assertions using `ruby -ryaml` (standard on macOS) AND run `python3 scripts/validate-release-config.py` if PyYAML is present, recording both outcomes honestly in `## Evidence`.
+
+## Scope
+- In: `.github/workflows/ci.yml`, `.github/workflows/release.yml`
+- Out: `scripts/validate-release-config.py`, `src-tauri/**`, `crates/**`, `DOX.md`
+
+## Sub-tasks
+1. [todo] In `.github/workflows/ci.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-node`, `actions/setup-python`, `Swatinem/rust-cache`) without altering any job names, triggers, matrix, or commands — done when: zero unpinned external `uses:` lines remain in `.github/workflows/ci.yml`.
+2. [todo] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step from the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.digicert.com'` — done when: zero unpinned external `uses:` lines remain, `Swatinem/rust-cache` does not appear in `release.yml`, and `http://timestamp.digicert.com` does not appear in `release.yml`.
+3. [todo] Verify both workflow files parse cleanly with `ruby -ryaml`, check that every external `uses:` matches `@[0-9a-f]{40}`, confirm every job/command invariant checked by `scripts/validate-release-config.py` still holds, and run `python3 scripts/validate-release-config.py` if PyYAML is available (otherwise run its non-PyYAML checks directly via python3 and note PyYAML absence in `## Evidence`) — done when: the `## Verify` command exits 0.
+
+## Verify
+```sh
+ruby -ryaml -e '
+%w[.github/workflows/ci.yml .github/workflows/release.yml].each do |f|
+  doc = YAML.safe_load(File.read(f), aliases: true)
+  raise "no jobs in #{f}" unless doc["jobs"].is_a?(Hash) && !doc["jobs"].empty?
+  File.readlines(f).each_with_index do |line, i|
+    next unless line =~ /^\s*-?\s*uses:\s*(\S+)/
+    ref = $1
+    next if ref.start_with?("./")
+    raise "unpinned uses in #{f}:#{i+1}: #{ref}" unless ref =~ /@[0-9a-f]{40}$/
+  end
+end
+rel = File.read(".github/workflows/release.yml")
+raise "rust-cache still in release.yml" if rel.include?("rust-cache")
+raise "http timestampUrl still in release.yml" if rel.include?("http://timestamp.digicert.com")
+raise "missing https timestampUrl" unless rel.include?("https://timestamp.digicert.com")
+puts "GUI_WORKFLOWS_OK"
+'
+```
+
+## Escalate when
+- `scripts/validate-release-config.py` fails on any non-PyYAML check or requires `Swatinem/rust-cache` in `release.yml` → stop, set Status: needs-human — reason: report exact error from `validate-release-config.py`.
+
+## Log
+- (append-only, one line per event)
+
+## Evidence
+- (append-only: command → observed result)
