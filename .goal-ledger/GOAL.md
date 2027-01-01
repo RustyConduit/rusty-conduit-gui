@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0005 done
-- Next role: planner
-- Next action: review phase-0005 and continue
-- Last verified evidence: phase-0005 Verify block exit 0 (GUI_WORKFLOWS_OK); validate-release-config.py with PyYAML: RELEASE_CONFIG_OK
+- Current position: phase-0006 delegated
+- Next role: executor
+- Next action: execute phase-0006
+- Last verified evidence: planner verified phase-0005 Verify block exit 0 (GUI_WORKFLOWS_OK, all external uses pinned by 40-char SHA, no rust-cache/npm-cache in release.yml, timestampUrl=https://timestamp.sectigo.com)
 - Blockers: none
 
 ## Review
@@ -59,3 +59,4 @@
 - phase-0005 escalated: https://timestamp.digicert.com does not accept connections; pins and cache removal are done
 - planner resolved phase-0005 escalation: use verified https://timestamp.sectigo.com and remove `cache: npm` from release.yml `package`; re-delegated phase-0005 to open sub-gui-p5
 - phase-0005 done; its Verify block exits 0
+- planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
