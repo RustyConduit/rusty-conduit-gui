@@ -4,7 +4,7 @@
 - Goal ID: 20270101-gui-zero-ux-security
 - Outcome: Patch all verified zero-UX-impact security vulnerabilities and hardening gaps in `rusty-conduit-gui` (F-16, F-17, F-18, F-20, F-24, F-27, F-28, F-30, F-08) with regression tests and updated DOX contracts.
 - Done when: All 6 phases pass their checks, affected `DOX.md` docs and `src-tauri/ui/dist` are up to date, and the full workspace verification suite exits 0 without touching formatting outside changed hunks.
-- Goal status: awaiting-acceptance
+- Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: phase-0006
 
@@ -32,9 +32,9 @@
 - [done] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: Gate D review passed; awaiting user acceptance
+- Current position: completed
 - Next role: planner
-- Next action: present Gate D report to user for acceptance and optional squash choice
+- Next action: none
 - Last verified evidence: Gate D full verification exited 0 (`clippy`, `rustdoc`, `cargo test --workspace --locked`, `secret_leak_scan` 6 passed, `PURE_RUST_CRYPTO_OK`, frontend `check`/`test` 149/`build`, IPC `every_` 3 passed + `svelte-check` 0 errors/0 warnings); full diff `a2a65dcb429408c81ebdba9f714e7d90d4fc551b..HEAD` reviewed cleanly
 - Blockers: none
 
@@ -62,3 +62,4 @@
 - planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
 - phase-0006 done; its Verify block exits 0
 - Gate D review passed: full verification green, full diff reviewed with 0 scope drift; set status to awaiting-acceptance
+- user accepted goal (kept commits on isolated branch goal/20270101-gui-zero-ux-security); marked completed
