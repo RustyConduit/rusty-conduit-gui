@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0003 done
-- Next role: planner
-- Next action: review phase-0003 and continue
-- Last verified evidence: phase-0003 Verify block exit 0 (396 tests passed across conduit-runtime, conduit-vault, rusty-conduit-gui; clippy -D warnings)
+- Current position: phase-0004 delegated
+- Next role: executor
+- Next action: execute phase-0004
+- Last verified evidence: planner verified phase-0003 Verify block exit 0 (396 tests across conduit-runtime, conduit-vault, rusty-conduit-gui; clippy -D warnings)
 - Blockers: none
 
 ## Review
@@ -53,3 +53,4 @@
 - phase-0002 done; its Verify block exits 0
 - planner accepted phase-0002 and delegated phase-0003 to herdr-subagent claude (opus, effort=high)
 - phase-0003 done; its Verify block exits 0
+- planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
