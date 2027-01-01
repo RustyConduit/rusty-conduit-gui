@@ -6,7 +6,7 @@
 - Done when: All 6 phases pass their checks, affected `DOX.md` docs and `src-tauri/ui/dist` are up to date, and the full workspace verification suite exits 0 without touching formatting outside changed hunks.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0005
+- Last completed phase: phase-0006
 
 ## Execution
 - Execution mode: delegated
@@ -29,13 +29,13 @@
 - [done] phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 - [done] phase-0004 — Harden vault and SSH zeroization, save-before-keyring, temp cleanup, and Windows file ACLs (F-30)
 - [done] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
-- [ongoing] phase-0006 — Update affected DOX docs and run full workspace verification
+- [done] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0006 executing
-- Next role: executor
-- Next action: finish phase-0006
-- Last verified evidence: planner verified phase-0005 Verify block exit 0 (GUI_WORKFLOWS_OK, all external uses pinned by 40-char SHA, no rust-cache/npm-cache in release.yml, timestampUrl=https://timestamp.sectigo.com)
+- Current position: phase-0006 done
+- Next role: planner
+- Next action: review phase-0006 and continue
+- Last verified evidence: phase-0006 Verify block (full workspace verification) exits 0
 - Blockers: none
 
 ## Review
@@ -60,3 +60,4 @@
 - planner resolved phase-0005 escalation: use verified https://timestamp.sectigo.com and remove `cache: npm` from release.yml `package`; re-delegated phase-0005 to open sub-gui-p5
 - phase-0005 done; its Verify block exits 0
 - planner accepted phase-0005 and delegated phase-0006 to herdr-subagent claude (opus, effort=high)
+- phase-0006 done; its Verify block exits 0

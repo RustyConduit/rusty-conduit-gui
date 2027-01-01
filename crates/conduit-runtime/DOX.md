@@ -13,6 +13,8 @@ Owns everything under `crates/conduit-runtime/`. Inherits all root DOX rules and
 - Running Tunnels register an external dialer that Proxies reference as a `tunnel` upstream; a down Tunnel returns `NotConnected` so failover chains fall through.
 - Every router built for a Proxy's traffic, tray overrides included, carries the Proxy's blocklists (`Inner::set_blocklists`) and reads the shared `Blocklists` table live, so a list update needs no reload. Hosts the lists refuse, and hosts a Proxy routes (`ObservedRouting`, noted when the route is chosen, not when the connection ends), stay in memory (`src/recent_hosts.rs`): never log them there or write them to disk. The Route Tester never records any.
 - Secrets are resolved in memory only and redacted (`src/logs.rs`) before anything is stored or emitted.
+- An External TOML merge keeps a profile's vaulted password only when its name and its endpoint tuple `(kind, host, port, username)` all still match, so an edited file cannot send the password to another upstream. Inline passwords in the file are never kept.
+- The linked TOML file is read only through `toml_watcher.rs::read_bounded`: it must be a regular file (symlinks are followed) of at most 4 MiB. Anything else is reported as unreadable.
 - No HTTP response or DNS caching; hostnames routed to a Tunnel or upstream proxy stay unresolved.
 - Reconnect backoff resets only after a stable connection (`STABLE_UPTIME`).
 - Wake listeners are best-effort, pure Rust or thin OS bindings, per platform in `Cargo.toml`.

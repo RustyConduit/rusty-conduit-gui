@@ -12,6 +12,10 @@ Owns everything under `crates/conduit-core/`. Inherits all root DOX rules and ad
 - Pure data and logic: no network, no process spawning, no UI code. Other crates and `src-tauri` depend on this one, so it must not depend on them.
 - Profiles reference secrets only by opaque vault UUIDs; never store secret values in models.
 - Validation mirrors the `rusty-conduit` CLI family's `FATAL` config rules; keep it aligned with the engine version pinned in the workspace `Cargo.toml`.
+- OpenSSH `extra_args` go through one check, `validate.rs::validate_extra_args`, for v1 sessions and Tunnels alike; `../../src-tauri/ui/src/lib/validate.ts` mirrors it, so change both together. It rejects:
+  - the flags in `DENIED_SHORT_FLAGS` (`-F -J -i -O -S -A -a -W -I -E`), standalone, with an attached value, or inside a cluster;
+  - the `ssh_config` options in `DENIED_OPTIONS`, in any letter case: proxy, command, include, known-hosts, and control-socket options, identity, agent, and certificate options (`IdentitiesOnly`, `CertificateFile`), PKCS#11 and security-key providers (`PKCS11Provider`, `SecurityKeyProvider`), and endpoint and host-key options (`HostName`, `HostKeyAlias`, `VerifyHostKeyDNS`);
+  - `--`, and any bare positional token that is not the value of the flag before it, because `ssh` would read it as the host.
 - `known_hosts_import.rs` only parses text it is handed; it never opens `~/.ssh/known_hosts`.
 - `toml_io.rs` mirrors each CLI's `FileConfig` shape and rejects unknown keys, as the CLIs do. Per-rule `RoutingRule::bypass_mitm` round-trips as `bypass_mitm = true` in `rusty-conduit-switch`'s `[[routing.rules]]`. `error_page` is accepted on import with a warning (the app serves its built-in page) and never exported.
 - A CLI's `block_lists` names list files, which the app cannot use: import accepts the key with a warning, and export never writes it but names each list with its URL in a setup note. As in the CLIs, `allow` next to a non-empty `block_lists` and without `block` holds exceptions (`BlockExcept` with an empty `block`), never an allowlist. Export writes no `allow` for such a filter and lists the exceptions in a note.
