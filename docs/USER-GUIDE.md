@@ -1,11 +1,11 @@
 # User Guide
 
-Detailed reference for using the **RustyConduit** desktop app: blocklists, tray behavior, command-line flags, import/export, and upgrades.
+Detailed reference for using the **RustyConduit** desktop app: blocklists, access control, tray behavior, command-line flags, import/export, and upgrades.
 
 - Back to [README](../README.md) · [Development Guide](DEVELOPMENT.md) · [Family Docs & Recipes](https://github.com/RustyConduit/rusty-conduit-series/tree/main/docs)
 
 > [!IMPORTANT]
-> **For development, testing, labs, and homelabs.** The proxies have **no inbound authentication**. Keep listeners on `127.0.0.1` (the default) or a private network you control.
+> **For development, testing, labs, and homelabs.** **Inbound authentication is off by default** ([Access control](#access-control) turns it on). Keep listeners on `127.0.0.1` (the default) or a private network you control.
 
 ---
 

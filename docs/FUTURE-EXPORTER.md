@@ -88,7 +88,7 @@ Written for the specific export, not generic:
 3. Check without starting anything: `docker compose run --rm --no-deps proxy validate --config …`, the same for each tunnel, and `test-route` for a few targets taken from the Proxy's rules.
 4. Run: `docker compose up -d`, then `curl` lines for HTTP and SOCKS against the published ports.
 5. Every export warning, in plain words.
-6. Limits: dev and testing use only, no inbound authentication, and keep the published ports on `127.0.0.1`.
+6. Limits: dev and testing use only, inbound authentication is off unless it is set up in the project, and keep the published ports on `127.0.0.1`.
 
 ## 6. Where the code goes
 
