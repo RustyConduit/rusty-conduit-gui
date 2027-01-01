@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, Runtime};
+#[cfg(any(windows, target_os = "macos"))]
+use tauri::Manager as _;
+use tauri::{AppHandle, Runtime};
 use tauri_plugin_dialog::DialogExt as _;
 use uuid::Uuid;
 
 use crate::controller::AppError;
+#[cfg(any(windows, target_os = "macos"))]
 use crate::window::MAIN_WINDOW;
 
 /// Picks remembered at once. The oldest is forgotten first.
