@@ -121,6 +121,7 @@ pub fn host(name: &str, port: u16, auth: Vec<AuthMethod>) -> HostProfile {
 
 pub fn hop(hop_id: &str, port: u16, auth: Vec<AuthMethod>) -> HopEntry {
     HopEntry {
+        allow_kbd_interactive: false,
         hop_id: hop_id.into(),
         name: hop_id.into(),
         host: host(hop_id, port, auth),

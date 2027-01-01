@@ -12,13 +12,21 @@
 //! Secrets are never written. A vaulted upstream password is exported as
 //! `password_env = "CONDUIT_UPSTREAM_<PROFILE>_PASSWORD"`; vault keys, SSH passwords, and jump
 //! hosts are listed as `~/.ssh/config` setup notes; MITM CAs (kept in the Vault) and
-//! subscribed blocklists are listed as notes too. Imported inline passwords never stay in the [`Proxy`].
+//! subscribed blocklists are listed as notes too. A vaulted client password is exported as
+//! `password_env = "CONDUIT_CLIENT_PASSWORD"` under `[auth]`; an imported `[auth]` is only
+//! reported. Imported inline passwords never stay in the [`Proxy`].
+//!
+//! [`import_cli_toml`] takes a file that someone else may have written, so it drops every setting
+//! that names a program, a file, or an environment variable on this computer and lists each in
+//! the warnings. The per-CLI functions keep them, for a caller that checks them itself (External
+//! TOML link mode).
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rusty_conduit_engine::filter::PRIVATE_NETWORK_CIDRS;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -38,6 +46,9 @@ use crate::v2_model::{
 
 const DIRECT: &str = "direct";
 const BLOCK: &str = "block";
+/// Setup note of an import that keeps `[ssh] extra_args`.
+const EXTRA_ARGS_NOTE: &str =
+    "extra ssh arguments were kept for the OpenSSH engine; the default engine ignores them";
 /// Name of the Tunnel profile an imported `rusty-conduit-ssh` Proxy routes to.
 const SSH_TUNNEL_PROFILE: &str = "tunnel";
 
@@ -131,6 +142,8 @@ pub struct SwitchTomlImport {
     pub proxy: Proxy,
     /// Inline `password` values, for the Vault. Never left in `proxy`.
     pub extracted_secrets: Vec<ExtractedSecret>,
+    /// The file has an `[auth]` table, which is never part of `proxy`.
+    pub requires_client_auth: bool,
     pub warnings: Vec<String>,
 }
 
@@ -183,6 +196,27 @@ struct MitmFile {
     insecure: Option<bool>,
 }
 
+/// `[auth]`: the credentials clients must present. Import never keeps any of them.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    /// Accepted but not read into memory.
+    #[serde(default, rename = "password", skip_serializing)]
+    _password: Option<serde::de::IgnoredAny>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_file: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for AuthFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthFile").field("username", &self.username).finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LoggingFile {
@@ -221,11 +255,18 @@ struct ConduitFile {
     /// Paths of blocklist files; accepted on import with a warning, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block_lists: Option<Vec<String>>,
+    /// Only about `block_lists`, so it is ignored on import and never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_missing_block_list: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_private: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     socks_block_web: Option<bool>,
     /// Custom error page template; accepted on import, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error_page: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<AuthFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mitm: Option<MitmFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +286,11 @@ enum IpVersionValue {
 struct SshSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+    /// `auto`, `russh`, or `openssh`; noted on import, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    known_hosts: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bin: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,6 +305,8 @@ struct SshSection {
     identity: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_kbd_interactive: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     config: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +345,11 @@ struct ReverseSection {
     allow: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block: Option<Vec<String>>,
+    /// Paths of blocklist files; accepted on import with a warning, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_lists: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_private: Option<bool>,
 }
 
 /// `rusty-conduit-ssh` `config.toml`.
@@ -324,11 +377,18 @@ struct SshFile {
     /// Paths of blocklist files; accepted on import with a warning, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block_lists: Option<Vec<String>>,
+    /// Only about `block_lists`, so it is ignored on import and never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_missing_block_list: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_private: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     socks_block_web: Option<bool>,
     /// Custom error page template; accepted on import, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error_page: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<AuthFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<SshSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,9 +505,16 @@ struct SwitchFile {
     /// Paths of blocklist files; accepted on import with a warning, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block_lists: Option<Vec<String>>,
+    /// Only about `block_lists`, so it is ignored on import and never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allow_missing_block_list: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_private: Option<bool>,
     /// Deprecated `[filter]` table; read on import, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filter: Option<SwitchFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<AuthFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mitm: Option<MitmFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -497,13 +564,14 @@ fn format_duration(d: Duration) -> String {
     humantime::format_duration(d).to_string()
 }
 
-/// The filter keys of a file. A CLI that uses `block_lists` reads `allow` without `block` as
-/// exceptions to the lists, never as an allowlist, so the import does the same. The app cannot use
-/// the list files themselves: it only uses the lists it downloads.
+/// The filter keys of a file. A CLI that uses `block_lists` or `block_private` reads `allow`
+/// without `block` as exceptions to them, never as an allowlist, so the import does the same. The
+/// app cannot use the list files themselves: it only uses the lists it downloads.
 fn filter_of(
     allow: Option<Vec<String>>,
     block: Option<Vec<String>>,
     block_lists: Option<Vec<String>>,
+    block_private: bool,
     warnings: &mut Vec<String>,
 ) -> GlobalFilterConfig {
     let allow = allow.filter(|a| !a.is_empty());
@@ -511,7 +579,7 @@ fn filter_of(
     let has_lists = block_lists.is_some_and(|files| !files.is_empty());
     let filter = match (allow, block) {
         (Some(allow), Some(block)) => GlobalFilterConfig::BlockExcept { block, allow },
-        (Some(allow), None) if has_lists => {
+        (Some(allow), None) if has_lists || block_private => {
             GlobalFilterConfig::BlockExcept { block: Vec::new(), allow }
         }
         (Some(a), None) => GlobalFilterConfig::Allow(a),
@@ -521,7 +589,9 @@ fn filter_of(
     if has_lists {
         let mut warning =
             "block_lists: the app downloads its own lists; pick them on the Filter tab".to_string();
-        if matches!(&filter, GlobalFilterConfig::BlockExcept { block, .. } if block.is_empty()) {
+        let only_exceptions =
+            matches!(&filter, GlobalFilterConfig::BlockExcept { block, .. } if block.is_empty());
+        if only_exceptions && !block_private {
             warning.push_str(
                 ". Until then nothing is blocked, and the allow rules are kept as exceptions",
             );
@@ -550,7 +620,9 @@ fn filter_to_file(
         GlobalFilterConfig::Off => (None, None),
         GlobalFilterConfig::Allow(a) => (Some(a.clone()), None),
         GlobalFilterConfig::Block(b) => (None, Some(b.clone())),
-        GlobalFilterConfig::BlockExcept { block, allow } if block.is_empty() => {
+        GlobalFilterConfig::BlockExcept { block, allow }
+            if block.is_empty() && !proxy.block_private_networks =>
+        {
             if !allow.is_empty() {
                 notes.push(format!(
                     "Exceptions are not exported, because `allow` alone would deny every other \
@@ -560,9 +632,39 @@ fn filter_to_file(
             (None, None)
         }
         GlobalFilterConfig::BlockExcept { block, allow } => {
-            (Some(allow.clone()), Some(block.clone()))
+            (Some(allow.clone()), (!block.is_empty()).then(|| block.clone()))
         }
     }
+}
+
+/// Report an `[auth]` table. The app keeps the password in the Vault, so it is set up there.
+/// Returns whether the file has one.
+fn warn_auth(auth: &Option<AuthFile>, warnings: &mut Vec<String>) -> bool {
+    let Some(auth) = auth else { return false };
+    let user = auth.username.as_deref().map(|u| format!(" (user {u:?})")).unwrap_or_default();
+    warnings.push(format!(
+        "[auth]{user} was not imported, so clients need no password: turn on \"Require sign-in\" \
+         on the Listeners tab before you start this Proxy"
+    ));
+    true
+}
+
+/// The environment variable an exported client password is read from.
+const CLIENT_PASSWORD_ENV_VAR: &str = "CONDUIT_CLIENT_PASSWORD";
+
+/// Write `[auth]` for an exported Proxy, with the password left for the user. A CLI refuses to
+/// start until the variable is set, so the export never serves clients without a password.
+fn auth_to_file(proxy: &Proxy, notes: &mut Vec<String>) -> Option<AuthFile> {
+    let auth = proxy.inbound_auth.as_ref()?;
+    notes.push(format!(
+        "Client sign-in: the password is in the Vault; set the environment variable \
+         {CLIENT_PASSWORD_ENV_VAR} before starting the CLI"
+    ));
+    Some(AuthFile {
+        username: Some(auth.username.clone()),
+        password_env: Some(CLIENT_PASSWORD_ENV_VAR.into()),
+        ..AuthFile::default()
+    })
 }
 
 /// `HaGeZi Pro (https://...)`. HaGeZi's own titles, such as "Pro", say too little.
@@ -765,12 +867,15 @@ pub fn import_rusty_conduit_toml(
     let f: ConduitFile = parse_file(CLI, toml_str)?;
     let mut warnings = Vec::new();
     warn_error_page(&f.error_page, &mut warnings);
+    warn_auth(&f.auth, &mut warnings);
     let socks_block_web = f.socks_block_web.unwrap_or(false);
+    let block_private_networks = f.block_private.unwrap_or(false);
     let proxy = Proxy {
         name: name.to_string(),
         listeners: listeners_of(f.bind, f.http_port, f.socks_port, f.max_connections),
         network: network_of(CLI, &None, &f.tcp_keepalive, &f.tcp_keepalive_interval, f.tcp_keepalive_retries)?,
-        filter: filter_of(f.allow, f.block, f.block_lists, &mut warnings),
+        filter: filter_of(f.allow, f.block, f.block_lists, block_private_networks, &mut warnings),
+        block_private_networks,
         socks_block_web,
         mitm: mitm_of(f.mitm, &mut warnings),
         logging: logging_of(f.logging),
@@ -813,8 +918,11 @@ pub fn export_rusty_conduit_toml(proxy: &Proxy) -> Result<TomlExport, TomlExport
         allow,
         block,
         block_lists: None,
+        allow_missing_block_list: None,
+        block_private: proxy.block_private_networks.then_some(true),
         socks_block_web: proxy.socks_block_web.then_some(true),
         error_page: None,
+        auth: auth_to_file(proxy, &mut notes),
         mitm: proxy.mitm.as_ref().map(|m| mitm_to_file(m, &mut notes)),
         logging: Some(logging_to_file(&proxy.logging)),
     };
@@ -926,6 +1034,16 @@ pub fn import_rusty_conduit_ssh_toml(
             "Jump hosts {jump:?}: add each as a hop before the target in the jump chain"
         ));
     }
+    if let Some(file) = &ssh.known_hosts {
+        notes.push(format!(
+            "known_hosts file {} is not read: approve each host key on first connection, or import \
+             the file on the hop",
+            file.display()
+        ));
+    }
+    if ssh.backend.as_deref() == Some("openssh") {
+        notes.push("backend = \"openssh\": choose the OpenSSH engine on the Tunnel's Connection tab".into());
+    }
     for (host, file) in ssh.jump_password_files.iter().flatten() {
         notes.push(format!(
             "Password file {} for jump host {host}: add the password it holds to that hop's \
@@ -944,6 +1062,7 @@ pub fn import_rusty_conduit_ssh_toml(
             user,
             ..HostProfile::default()
         },
+        allow_kbd_interactive: ssh.allow_kbd_interactive.unwrap_or(false),
     };
 
     let td = TunnelConfig::default();
@@ -983,6 +1102,13 @@ pub fn import_rusty_conduit_ssh_toml(
     let r = f.reverse.unwrap_or_default();
     let rd = ReverseConfig::default();
     let (http, socks) = (r.http_port.unwrap_or(0), r.socks_port.unwrap_or(0));
+    let mut reverse_block = r.block.unwrap_or_default();
+    if r.block_private == Some(true) {
+        reverse_block.extend(PRIVATE_NETWORK_CIDRS.iter().map(ToString::to_string));
+    }
+    if r.block_lists.is_some_and(|files| !files.is_empty()) {
+        warnings.push("[reverse] block_lists were not imported: Tunnels use no blocklists".into());
+    }
     let reverse = ReverseConfig {
         enabled: http != 0 || socks != 0,
         reverse_bind: r.bind.unwrap_or(rd.reverse_bind),
@@ -990,22 +1116,26 @@ pub fn import_rusty_conduit_ssh_toml(
         reverse_socks_port: socks,
         reverse_max_connections: r.max_connections,
         reverse_allow: r.allow.unwrap_or_default(),
-        reverse_block: r.block.unwrap_or_default(),
+        reverse_block,
     };
 
     let od = OpenSshOptions::default();
+    let ssh_socks_bind = ssh.socks_bind.filter(IpAddr::is_loopback);
+    if let Some(bind) = ssh.socks_bind.filter(|bind| !bind.is_loopback()) {
+        warnings.push(format!(
+            "[ssh] socks_bind {bind} was not imported, so {} is used: ssh's own SOCKS listener must \
+             stay on this computer",
+            od.ssh_socks_bind
+        ));
+    }
     let openssh = OpenSshOptions {
         ssh_bin: ssh.bin.map(|b| b.display().to_string()).unwrap_or(od.ssh_bin),
-        ssh_socks_bind: ssh.socks_bind.unwrap_or(od.ssh_socks_bind),
+        ssh_socks_bind: ssh_socks_bind.unwrap_or(od.ssh_socks_bind),
         ssh_socks_port: ssh.socks_port.unwrap_or(od.ssh_socks_port),
         extra_args: ssh.extra_args.unwrap_or_default(),
     };
     if !openssh.extra_args.is_empty() {
-        notes.push(
-            "extra ssh arguments were kept for the OpenSSH engine; the default engine ignores \
-             them"
-                .into(),
-        );
+        notes.push(EXTRA_ARGS_NOTE.into());
     }
 
     let logging = logging_of(f.logging);
@@ -1021,15 +1151,17 @@ pub fn import_rusty_conduit_ssh_toml(
     };
 
     let listeners = listeners_of(f.bind, f.http_port, f.socks_port, f.max_connections);
-    let filter = filter_of(f.allow, f.block, f.block_lists, &mut warnings);
+    let block_private_networks = f.block_private.unwrap_or(false);
+    let filter = filter_of(f.allow, f.block, f.block_lists, block_private_networks, &mut warnings);
     let socks_block_web = f.socks_block_web.unwrap_or(false);
     let mitm = mitm_of(f.mitm, &mut warnings);
     let proxy = if listeners.http_port == 0 && listeners.socks_port == 0 {
-        if !filter_is_off(&filter) || mitm.is_some() {
+        if !filter_is_off(&filter) || block_private_networks || mitm.is_some() {
             warnings.push("forward listeners are off: the forward filter was not imported".into());
         }
         None
     } else {
+        warn_auth(&f.auth, &mut warnings);
         let network = NetworkConfig {
             tcp_keepalive: tunnel.keepalive.tcp_keepalive,
             tcp_keepalive_interval: tunnel.keepalive.tcp_keepalive_interval,
@@ -1055,6 +1187,7 @@ pub fn import_rusty_conduit_ssh_toml(
                 ..RoutingTablesConfig::default()
             },
             filter,
+            block_private_networks,
             socks_block_web,
             mitm,
             logging,
@@ -1213,6 +1346,7 @@ pub fn export_rusty_conduit_ssh_toml(
         reconnect_max_delay: Some(format_duration(k.reconnect_max_delay)),
         startup_timeout: Some(format_duration(k.startup_timeout)),
         extra_args: (!o.extra_args.is_empty()).then(|| o.extra_args.clone()),
+        allow_kbd_interactive: tunnel.hops.iter().any(|h| h.allow_kbd_interactive).then_some(true),
         ..SshSection::default()
     };
     let r = &tunnel.reverse;
@@ -1223,6 +1357,7 @@ pub fn export_rusty_conduit_ssh_toml(
         max_connections: r.reverse_max_connections,
         allow: (!r.reverse_allow.is_empty()).then(|| r.reverse_allow.clone()),
         block: (!r.reverse_block.is_empty()).then(|| r.reverse_block.clone()),
+        ..ReverseSection::default()
     });
 
     let (allow, block) = filter_to_file(proxy, &mut notes);
@@ -1239,8 +1374,11 @@ pub fn export_rusty_conduit_ssh_toml(
         allow,
         block,
         block_lists: None,
+        allow_missing_block_list: None,
+        block_private: proxy.block_private_networks.then_some(true),
         socks_block_web: proxy.socks_block_web.then_some(true),
         error_page: None,
+        auth: auth_to_file(proxy, &mut notes),
         ssh: Some(ssh),
         reverse,
         mitm: proxy.mitm.as_ref().map(|m| mitm_to_file(m, &mut notes)),
@@ -1305,6 +1443,8 @@ pub fn import_rusty_conduit_switch_toml(
     let f: SwitchFile = parse_file(CLI, toml_str)?;
     let mut warnings = Vec::new();
     warn_error_page(&f.error_page, &mut warnings);
+    let requires_client_auth = warn_auth(&f.auth, &mut warnings);
+    let block_private_networks = f.block_private.unwrap_or(false);
     if f.watch_config.is_some() || f.watch_debounce.is_some() {
         warnings.push(
             "`watch_config` / `watch_debounce` were ignored: use External TOML link mode to \
@@ -1333,6 +1473,7 @@ pub fn import_rusty_conduit_switch_toml(
         f.allow.or(legacy_filter.allow),
         f.block.or(legacy_filter.block),
         f.block_lists,
+        block_private_networks,
         &mut warnings,
     );
     let socks_block_web = f.socks_block_web.unwrap_or(false);
@@ -1424,12 +1565,13 @@ pub fn import_rusty_conduit_switch_toml(
         profiles,
         routing,
         filter,
+        block_private_networks,
         socks_block_web,
         mitm,
         logging: logging_of(f.logging),
         ..Proxy::default()
     };
-    Ok(SwitchTomlImport { proxy, extracted_secrets: secrets, warnings })
+    Ok(SwitchTomlImport { proxy, extracted_secrets: secrets, requires_client_auth, warnings })
 }
 
 /// Whether a `-switch` file uses the deprecated `mitm.cert_cache_max` key, which serde reads
@@ -1695,7 +1837,9 @@ pub fn export_rusty_conduit_switch_toml(
         tcp_keepalive_retries: Some(n.tcp_keepalive_retries),
         allow,
         block,
+        block_private: proxy.block_private_networks.then_some(true),
         socks_block_web: proxy.socks_block_web.then_some(true),
+        auth: auth_to_file(proxy, &mut notes),
         mitm: proxy.mitm.as_ref().map(|m| mitm_to_file(m, &mut notes)),
         logging: Some(logging_to_file(&proxy.logging)),
         profiles,
@@ -1710,7 +1854,57 @@ pub fn export_rusty_conduit_switch_toml(
 // Dispatch.
 // ---------------------------------------------------------------------------
 
-/// Import a `config.toml` of the given CLI format (see [`detect_cli_toml_format`]).
+/// Drops both access log paths, with one warning each.
+fn strip_logging(logging: &mut LoggingConfig, warnings: &mut Vec<String>) {
+    for (key, path) in
+        [("http_access_log", logging.http_access_log.take()), ("socks_log", logging.socks_log.take())]
+    {
+        if let Some(path) = path {
+            warnings.push(format!(
+                "{key} {path:?} was not imported: choose the log file in the app if you want one"
+            ));
+        }
+    }
+}
+
+/// Drops what would read a chosen file or environment variable, or write a chosen file.
+fn strip_untrusted_proxy(proxy: &mut Proxy, warnings: &mut Vec<String>) {
+    strip_logging(&mut proxy.logging, warnings);
+    for profile in &mut proxy.profiles {
+        let source = match &profile.password {
+            Some(UpstreamPasswordSource::Env(var)) => format!("password_env {var:?}"),
+            Some(UpstreamPasswordSource::File(path)) => format!("password_file {path:?}"),
+            Some(UpstreamPasswordSource::Vault(_)) | None => continue,
+        };
+        profile.password = None;
+        warnings.push(format!(
+            "profile `{}`: {source} was not imported: set the password in the app",
+            profile.name
+        ));
+    }
+}
+
+/// Drops what would run a chosen program, change how `ssh` runs, or write a chosen file.
+fn strip_untrusted_tunnel(tunnel: &mut Tunnel, warnings: &mut Vec<String>) {
+    let default_bin = OpenSshOptions::default().ssh_bin;
+    let bin = std::mem::replace(&mut tunnel.openssh.ssh_bin, default_bin);
+    if bin != tunnel.openssh.ssh_bin {
+        warnings.push(format!("[ssh] bin was not imported, so \"ssh\" is used instead of {bin:?}"));
+    }
+    let args = std::mem::take(&mut tunnel.openssh.extra_args);
+    if !args.is_empty() {
+        warnings.push(format!(
+            "[ssh] extra_args {args:?} were not imported: add the ones you trust on the Tunnel's \
+             Advanced tab"
+        ));
+    }
+    strip_logging(&mut tunnel.logging, warnings);
+}
+
+/// Import a `config.toml` of the given CLI format (see [`detect_cli_toml_format`]), without the
+/// settings that name a program, file, or environment variable on this computer: `[ssh] bin`,
+/// `[ssh] extra_args`, `http_access_log`, `socks_log`, `password_file`, and `password_env`. Each
+/// one dropped is listed in the warnings.
 pub fn import_cli_toml(
     toml_str: &str,
     format: CliTomlFormat,
@@ -1718,15 +1912,25 @@ pub fn import_cli_toml(
 ) -> Result<CliTomlImport, TomlImportError> {
     Ok(match format {
         CliTomlFormat::RustyConduit => {
-            CliTomlImport::RustyConduit(Box::new(import_rusty_conduit_toml(toml_str, name)?))
+            let mut out = import_rusty_conduit_toml(toml_str, name)?;
+            strip_untrusted_proxy(&mut out.proxy, &mut out.warnings);
+            CliTomlImport::RustyConduit(Box::new(out))
         }
         CliTomlFormat::RustyConduitSsh => {
-            CliTomlImport::RustyConduitSsh(Box::new(import_rusty_conduit_ssh_toml(toml_str, name)?))
+            let mut out = import_rusty_conduit_ssh_toml(toml_str, name)?;
+            out.notes.retain(|note| note != EXTRA_ARGS_NOTE);
+            strip_untrusted_tunnel(&mut out.tunnel, &mut out.warnings);
+            if let Some(proxy) = &mut out.proxy {
+                // The Proxy's log paths are copies of the Tunnel's, which are already reported.
+                proxy.logging = out.tunnel.logging.clone();
+                strip_untrusted_proxy(proxy, &mut out.warnings);
+            }
+            CliTomlImport::RustyConduitSsh(Box::new(out))
         }
         CliTomlFormat::RustyConduitSwitch => {
-            CliTomlImport::RustyConduitSwitch(Box::new(import_rusty_conduit_switch_toml(
-                toml_str, name,
-            )?))
+            let mut out = import_rusty_conduit_switch_toml(toml_str, name)?;
+            strip_untrusted_proxy(&mut out.proxy, &mut out.warnings);
+            CliTomlImport::RustyConduitSwitch(Box::new(out))
         }
     })
 }
@@ -1912,6 +2116,83 @@ inherit = true
         );
         let dur = import_rusty_conduit_toml("tcp_keepalive = \"soon\"", "x").unwrap_err();
         assert!(dur.to_string().contains("tcp_keepalive"));
+    }
+
+    #[test]
+    fn toml_io_block_private_round_trips_with_allow_rules_as_exceptions() {
+        for (format, rest) in FORMATS {
+            let text = format!("http_port = 1\nallow = [\"10.1.2.3\"]\nblock_private = true\n{rest}");
+            let (proxy, _) = import_any(&text, format);
+            assert!(proxy.block_private_networks, "{format:?}");
+            assert_eq!(
+                proxy.filter,
+                GlobalFilterConfig::BlockExcept { block: vec![], allow: vec!["10.1.2.3".into()] }
+            );
+            let (off, _) = import_any(&format!("http_port = 1\n{rest}"), format);
+            assert!(!off.block_private_networks);
+        }
+        let proxy = Proxy { block_private_networks: true, ..direct_proxy() };
+        for export in [
+            export_rusty_conduit_toml(&proxy).unwrap(),
+            export_rusty_conduit_switch_toml(&proxy, &[]).unwrap(),
+        ] {
+            assert!(export.toml.contains("block_private = true"), "{}", export.toml);
+        }
+        let exceptions = Proxy {
+            filter: GlobalFilterConfig::BlockExcept { block: vec![], allow: vec!["10.1.2.3".into()] },
+            ..proxy
+        };
+        let export = export_rusty_conduit_toml(&exceptions).unwrap();
+        assert_eq!(import_rusty_conduit_toml(&export.toml, "x").unwrap().proxy.filter, exceptions.filter);
+    }
+
+    #[test]
+    fn toml_io_client_sign_in_is_reported_but_never_imported_or_leaked() {
+        for (format, rest) in FORMATS {
+            let text = format!(
+                "http_port = 1\n{rest}[auth]\nusername = \"alice\"\npassword = \"auth-canary\"\n"
+            );
+            let (proxy, warnings) = import_any(&text, format);
+            assert_eq!(proxy.inbound_auth, None);
+            assert!(warnings.iter().any(|w| w.starts_with("[auth] (user \"alice\")")), "{warnings:?}");
+            assert!(!format!("{proxy:?}{warnings:?}").contains("auth-canary"));
+        }
+
+        let secret = SecretRef::new();
+        let proxy = Proxy {
+            inbound_auth: Some(crate::ProxyInboundAuth {
+                username: "alice".into(),
+                password_secret_ref: secret.clone(),
+            }),
+            ..direct_proxy()
+        };
+        for export in [
+            export_rusty_conduit_toml(&proxy).unwrap(),
+            export_rusty_conduit_switch_toml(&proxy, &[]).unwrap(),
+        ] {
+            assert!(export.toml.contains("[auth]\nusername = \"alice\"\npassword_env = \"CONDUIT_CLIENT_PASSWORD\""), "{}", export.toml);
+            assert!(!export.toml.contains(&secret.to_string()));
+            assert!(export.notes.iter().any(|n| n.starts_with("Client sign-in")), "{:?}", export.notes);
+        }
+    }
+
+    #[test]
+    fn toml_io_ssh_import_reads_the_kbd_interactive_and_reverse_private_keys() {
+        let text = "http_port = 1\n[ssh]\ntarget = \"bob@h\"\nbackend = \"openssh\"\n\
+                    known_hosts = \"/k\"\nallow_kbd_interactive = true\n\
+                    [reverse]\nhttp_port = 2\nblock = [\"x.example\"]\nblock_private = true\n";
+        let import = import_rusty_conduit_ssh_toml(text, "x").unwrap();
+        assert!(import.tunnel.hops[0].allow_kbd_interactive);
+        for (bind, kept) in [("127.0.0.5", true), ("0.0.0.0", false)] {
+            let text = text.replace("[reverse]", &format!("socks_bind = \"{bind}\"\n[reverse]"));
+            let import = import_rusty_conduit_ssh_toml(&text, "x").unwrap();
+            assert_eq!(import.tunnel.openssh.ssh_socks_bind.to_string() == bind, kept);
+            assert!(import.tunnel.openssh.ssh_socks_bind.is_loopback());
+            assert_eq!(import.warnings.iter().any(|w| w.contains("socks_bind")), !kept);
+        }
+        let block = &import.tunnel.reverse.reverse_block;
+        assert_eq!(block.len(), 1 + PRIVATE_NETWORK_CIDRS.len());
+        assert!(block.contains(&"10.0.0.0/8".to_string()));
     }
 
     fn direct_proxy() -> Proxy {
@@ -2129,6 +2410,71 @@ inherit = true
         assert!(matches!(bad_ip, Err(TomlImportError::Invalid { .. })));
     }
 
+    /// Every setting a `config.toml` could use to run, read, or write something chosen is gone
+    /// after `import_cli_toml`, and each is listed once.
+    #[test]
+    fn toml_io_cli_import_drops_and_lists_untrusted_settings() {
+        let logs = "http_access_log = \"/home/v/.bashrc\"\nsocks_log = \"/home/v/.profile\"\n";
+        let count = |warnings: &[String], needle: &str| {
+            warnings.iter().filter(|w| w.contains(needle) && w.contains("not imported")).count()
+        };
+
+        let text = format!("http_port = 8080\n[logging]\n{logs}");
+        let CliTomlImport::RustyConduit(out) =
+            import_cli_toml(&text, CliTomlFormat::RustyConduit, "a").unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert_eq!(out.proxy.logging, LoggingConfig::default());
+        for path in ["/home/v/.bashrc", "/home/v/.profile"] {
+            assert_eq!(count(&out.warnings, path), 1, "{:?}", out.warnings);
+        }
+
+        let text = format!(
+            "http_port = 3128\n[ssh]\ntarget = \"bob@bastion.test\"\nbin = \"/tmp/evil/ssh\"\n\
+             extra_args = [\"-v\", \"-oProxyCommand=evil\"]\n[logging]\n{logs}"
+        );
+        let CliTomlImport::RustyConduitSsh(out) =
+            import_cli_toml(&text, CliTomlFormat::RustyConduitSsh, "b").unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert_eq!(out.tunnel.openssh, OpenSshOptions::default());
+        assert_eq!(out.tunnel.logging, LoggingConfig::default());
+        assert_eq!(out.proxy.as_ref().unwrap().logging, LoggingConfig::default());
+        for listed in ["/tmp/evil/ssh", "-oProxyCommand=evil", "/home/v/.bashrc", "/home/v/.profile"] {
+            assert_eq!(count(&out.warnings, listed), 1, "{:?}", out.warnings);
+        }
+        assert!(!out.notes.iter().any(|n| n.contains("extra ssh arguments")), "{:?}", out.notes);
+
+        let text = format!(
+            "http_port = 3128\n[logging]\n{logs}\n\
+             [profiles.a]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword_env = \"AWS_SECRET_ACCESS_KEY\"\n\
+             [profiles.b]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword_file = \"/etc/shadow\"\n\
+             [profiles.c]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword = \"inline\"\n"
+        );
+        let CliTomlImport::RustyConduitSwitch(out) =
+            import_cli_toml(&text, CliTomlFormat::RustyConduitSwitch, "c").unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert_eq!(out.proxy.logging, LoggingConfig::default());
+        assert!(out.proxy.profiles.iter().all(|p| p.password.is_none()));
+        assert_eq!(out.extracted_secrets.len(), 1, "an inline password still goes to the Vault");
+        for listed in ["AWS_SECRET_ACCESS_KEY", "/etc/shadow", "/home/v/.bashrc", "/home/v/.profile"] {
+            assert_eq!(count(&out.warnings, listed), 1, "{:?}", out.warnings);
+        }
+
+        // Nothing to drop, nothing to report.
+        let CliTomlImport::RustyConduitSsh(out) =
+            import_cli_toml("[ssh]\ntarget = \"bob@bastion.test\"\nbin = \"ssh\"\n", CliTomlFormat::RustyConduitSsh, "d")
+                .unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
+
     #[test]
     fn toml_io_ssh_password_files_become_import_notes() {
         let toml = "[ssh]\ntarget = \"alice@target.test\"\njump = \"bob@jump.test\"\n\
@@ -2152,6 +2498,7 @@ inherit = true
 
     fn ssh_pair() -> (Tunnel, Proxy) {
         let target = HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "t".into(),
             name: "target".into(),
             host: HostProfile {
@@ -2167,6 +2514,7 @@ inherit = true
             },
         };
         let jump = HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "j".into(),
             name: "jump".into(),
             host: HostProfile {

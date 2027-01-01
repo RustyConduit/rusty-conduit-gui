@@ -10,6 +10,7 @@ pub mod config;
 pub mod dialer;
 pub mod env;
 pub mod known_hosts;
+mod listener_owner;
 pub mod orphan;
 pub mod runtime_dir;
 pub mod supervisor;
@@ -19,7 +20,8 @@ mod win_acl;
 pub use agent_server::IsolatedAgentServer;
 pub use askpass::{run_askpass_client, AskpassError, AskpassServer};
 pub use binary::{
-    check_openssh_binary, check_version_for_platform, parse_openssh_version, version_note,
+    check_openssh_binary, check_version_for_platform, parse_openssh_version, validate_ssh_bin,
+    version_note,
     OpenSshBinaryInfo, FORCED_ASKPASS_VERSION, MIN_VERSION, MIN_WINDOWS_VERSION,
 };
 pub use dialer::{OpenSshDialer, TunnelState};

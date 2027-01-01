@@ -4,7 +4,7 @@
   import { api, errorMessage } from "../api";
   import { moved } from "../chain";
   import { store } from "../stores.svelte";
-  import type { AuthMethod, HopEntry, HostProfile, SecretRef } from "../types";
+  import type { AuthMethod, HopEntry, HostProfile, PickedFile, SecretRef } from "../types";
   import type { FieldErrors } from "../validate";
 
   interface Props {
@@ -40,7 +40,7 @@
   let confirmReset = $state(false);
   let resetting = $state(false);
   let importing = $state(false);
-  let importPath = $state("");
+  let importFile = $state.raw<PickedFile | null>(null);
   let importBusy = $state(false);
   let importError = $state<string | null>(null);
 
@@ -112,20 +112,19 @@
 
   async function importPin(event: SubmitEvent) {
     event.preventDefault();
-    const path = importPath.trim();
-    if (!hop || !path || importBusy) return;
+    if (!hop || !importFile || importBusy) return;
     importBusy = true;
-    importError = await store.importKnownHost(hop, path);
+    importError = await store.importKnownHost(hop, importFile.token);
     importBusy = false;
     if (!importError) {
       importing = false;
-      importPath = "";
+      importFile = null;
     }
   }
 
   function cancelImport() {
     importing = false;
-    importPath = "";
+    importFile = null;
     importError = null;
   }
 </script>
@@ -281,6 +280,21 @@
   {/if}
 
   {#if hop}
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={hop.allow_kbd_interactive}
+        onchange={(e) => {
+          const allow_kbd_interactive = e.currentTarget.checked;
+          onHopChange?.((current) => ({ ...current, allow_kbd_interactive }));
+        }}
+      />
+      Answer PAM prompts with the saved password
+      <small class="muted">
+        OpenSSH engine only. For servers that take a password only as keyboard-interactive. The
+        server writes those prompts, so leave this off unless sign-in fails without it.
+      </small>
+    </label>
 
     <h3 class="hop-group">Host key</h3>
     {#if pin}
@@ -314,20 +328,15 @@
     {/if}
     {#if importing}
       <form class="modal-form" onsubmit={importPin}>
-        <div class="field">
-          <label for="{uid}-import-path">OpenSSH known_hosts file</label>
-          <div class="inline-form">
-            <input
-              id="{uid}-import-path"
-              bind:value={importPath}
-              placeholder="/path/to/known_hosts"
-              autocomplete="off"
-              spellcheck="false"
-              aria-describedby="{uid}-import-help"
-            />
-            <BrowseButton mode="open" title="Choose a known_hosts file" onPick={(path) => (importPath = path)} />
-          </div>
-        </div>
+        <BrowseButton
+          mode="open"
+          title="Choose a known_hosts file"
+          label="OpenSSH known_hosts file"
+          placeholder="Choose a known_hosts file"
+          file={importFile}
+          describedBy="{uid}-import-help"
+          onPick={(file) => (importFile = file)}
+        />
         <p id="{uid}-import-help" class="muted">
           Imports the key listed for {host.host || "this host"}:{host.port} and pins it for this hop,
           replacing any current pin. Only the file you choose is read; <code>~/.ssh/known_hosts</code>
@@ -336,7 +345,7 @@
         {#if importError}<p class="reason" role="alert">{importError}</p>{/if}
         <div class="button-row">
           <button type="button" onclick={cancelImport}>Cancel</button>
-          <button type="submit" disabled={importBusy || !importPath.trim() || !host.host}>Import</button>
+          <button type="submit" disabled={importBusy || !importFile || !host.host}>Import</button>
         </div>
       </form>
     {/if}

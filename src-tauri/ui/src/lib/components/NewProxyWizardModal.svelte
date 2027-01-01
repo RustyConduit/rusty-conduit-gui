@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ApiError, api, errorMessage } from "../api";
   import { store, type ProxyPreset } from "../stores.svelte";
-  import type { AirSwitchPreview, CliTomlFormat, ImportedProfileSummary, TomlImportPreview } from "../types";
+  import type { AirSwitchPreview, CliTomlFormat, ImportedProfileSummary, PickedFile, TomlImportPreview } from "../types";
   import BrowseButton from "./BrowseButton.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import ModalDialog from "./ModalDialog.svelte";
@@ -58,15 +58,14 @@
     { value: "rusty-conduit-switch", label: "rusty-conduit-switch" },
   ];
 
-  const isAbsolutePath = (p: string) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p);
-  const isTomlPath = (p: string) => p.trim().toLowerCase().endsWith(".toml");
+  const isToml = (file: PickedFile | null) => !!file?.displayName.toLowerCase().endsWith(".toml");
   const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
   let choice = $state<WizardChoice>("direct");
   let tunnelId = $state<string>(store.tunnels[0]?.profile.id ?? "");
 
   // Import state (when choice === "import")
-  let importPath = $state("");
+  let importFile = $state.raw<PickedFile | null>(null);
   let tomlFormat = $state<CliTomlFormat | "auto">("auto");
   let importName = $state("");
   let busy = $state(false);
@@ -75,10 +74,10 @@
   let tomlPreview = $state.raw<TomlImportPreview | null>(null);
 
   const isImport = $derived(choice === "import");
-  const importIsToml = $derived(isTomlPath(importPath));
+  const importIsToml = $derived(isToml(importFile));
   const preview = $derived(importIsToml ? tomlPreview : bakPreview);
   const passwordsToVault = $derived(preview?.extracted_password_count ?? 0);
-  const canPreview = $derived(!busy && !!importPath.trim());
+  const canPreview = $derived(!busy && importFile !== null);
 
   const needsTunnel = $derived(choice === "tunnel");
   const noTunnels = $derived(store.tunnels.length === 0);
@@ -106,20 +105,17 @@
 
   function loadPreview(event?: SubmitEvent) {
     event?.preventDefault();
-    if (!canPreview) return;
-    const file = importPath.trim();
-    if (!isAbsolutePath(file)) {
-      importError = "Enter a full file path.";
-      return;
-    }
+    if (!canPreview || !importFile) return;
+    const { token } = importFile;
+    const toml = importIsToml;
     resetPreview();
     void runImportAction(async () => {
-      if (isTomlPath(file)) {
-        const result = await api.previewTomlImport(file, chosenFormat());
+      if (toml) {
+        const result = await api.previewTomlImport(token, chosenFormat());
         tomlPreview = result;
         if (!importName.trim()) importName = result.proxy_name ?? result.tunnel_name ?? "";
       } else {
-        const result = await api.previewAirswitchImport(file);
+        const result = await api.previewAirswitchImport(token);
         bakPreview = result;
         if (!importName.trim()) importName = result.suggested_name;
       }
@@ -127,20 +123,20 @@
   }
 
   function commitImport() {
-    if (!preview || busy) return;
-    const file = importPath.trim();
+    if (!preview || busy || !importFile) return;
+    const { token } = importFile;
     const label = importName.trim() || null;
-    const toml = isTomlPath(file);
+    const toml = importIsToml;
     const importNow = () =>
       void runImportAction(async () => {
         try {
           if (toml) {
-            const result = await api.commitTomlImport(file, chosenFormat(), label);
+            const result = await api.commitTomlImport(token, chosenFormat(), label);
             await store.openImported(result.proxy, result.tunnel);
             const extra = [...result.warnings, ...result.notes];
             if (extra.length) store.notice = `Imported. To finish by hand: ${extra.join(" ")}`;
           } else {
-            const result = await api.commitAirswitchImport(file, label);
+            const result = await api.commitAirswitchImport(token, label);
             await store.openImported(result.proxy);
             if (result.warnings.length) {
               store.notice = `Imported with ${plural(result.warnings.length, "warning")}: ${result.warnings.join(" ")}`;
@@ -215,29 +211,20 @@
 
   {#if choice === "import"}
     <form onsubmit={loadPreview} autocomplete="off">
-      <div class="field">
-        <label for={`${uid}-import-path`}>Backup or config file</label>
-        <div class="inline-form">
-          <input
-            id={`${uid}-import-path`}
-            bind:value={importPath}
-            oninput={resetPreview}
-            spellcheck="false"
-            placeholder="Choose an AirSwitch .bak file (or config.toml)"
-          />
-          <BrowseButton
-            mode="open"
-            title="Open AirSwitch backup or CLI config"
-            filters={IMPORT_FILES}
-            onPick={(picked) => {
-              importPath = picked;
-              importName = "";
-              resetPreview();
-              loadPreview();
-            }}
-          />
-        </div>
-      </div>
+      <BrowseButton
+        mode="open"
+        title="Open AirSwitch backup or CLI config"
+        label="Backup or config file"
+        placeholder="Choose an AirSwitch .bak file (or config.toml)"
+        filters={IMPORT_FILES}
+        file={importFile}
+        onPick={(picked) => {
+          importFile = picked;
+          importName = "";
+          resetPreview();
+          loadPreview();
+        }}
+      />
       {#if importIsToml}
         <label class="field">
           Format

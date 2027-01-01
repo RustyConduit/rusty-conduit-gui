@@ -15,7 +15,9 @@ use rusty_conduit_engine::logging::{LogFormat, LogLevel};
 use rusty_conduit_engine::mitm::MIN_MITM_CERT_TTL;
 use thiserror::Error;
 
-use crate::{ForwardDirection, ForwardPreset, ForwardProxyProtocol, PortForward, SessionProfile};
+use crate::{
+    ForwardDirection, ForwardPreset, ForwardProxyProtocol, OpenSshOptions, PortForward, SessionProfile,
+};
 
 /// Largest accepted TCP keepalive idle time / probe interval (Linux caps both at 32767s).
 pub(crate) const MAX_TCP_KEEPALIVE_DURATION: Duration = Duration::from_secs(32_767);
@@ -76,6 +78,8 @@ pub enum ValidateError {
     MissingMitmCa,
     #[error("--mitm-cert-ttl must be at least 10s (got {})", humantime::format_duration(*.0))]
     CertTtlTooShort(Duration),
+    #[error("the internal SOCKS bind of the OpenSSH engine must be a loopback address such as 127.0.0.1, not {0}")]
+    SshSocksBindNotLoopback(IpAddr),
     #[error("missing SSH target: the session must have at least one hop")]
     MissingSshTarget,
     #[error("SSH target host must not be empty")]
@@ -237,17 +241,22 @@ pub(crate) fn port_forward_problem_in(
     None
 }
 
-/// Short `ssh` flags that break tunnel isolation. Case-sensitive, as `ssh` treats them.
-const DENIED_SHORT_FLAGS: &[&str] = &["F", "J", "i", "O", "S", "A", "a", "W", "I", "E"];
+/// Short `ssh` flags that break tunnel isolation, change the endpoint, or open a listener the app
+/// does not know of. Case-sensitive, as `ssh` treats them.
+const DENIED_SHORT_FLAGS: &[&str] = &[
+    "F", "J", "i", "O", "S", "A", "a", "W", "I", "E", "p", "l", "L", "R", "D", "g", "X", "Y", "w",
+];
 
-/// `ssh_config` options that break tunnel isolation. Matched case-insensitively, as `ssh` does.
+/// `ssh_config` options that do the same. Matched case-insensitively, as `ssh` does.
 const DENIED_OPTIONS: &[&str] = &[
     "ProxyCommand", "ProxyJump", "IdentityAgent", "IdentityFile", "UserKnownHostsFile",
     "GlobalKnownHostsFile", "StrictHostKeyChecking", "ControlPath", "ControlMaster",
     "ControlPersist", "ForwardAgent", "Include", "LocalCommand", "PermitLocalCommand",
     "RemoteCommand", "KnownHostsCommand", "UpdateHostKeys", "Host", "Match", "PKCS11Provider",
     "SecurityKeyProvider", "IdentitiesOnly", "CertificateFile", "HostName", "HostKeyAlias",
-    "VerifyHostKeyDNS",
+    "VerifyHostKeyDNS", "User", "Port", "ForwardX11", "ForwardX11Trusted", "GatewayPorts",
+    "LocalForward", "RemoteForward", "DynamicForward", "Tunnel", "TunnelDevice",
+    "ClearAllForwardings",
 ];
 
 /// Short flags that consume the rest of their token as a value, from `ssh`'s getopt string.
@@ -331,6 +340,14 @@ pub(crate) fn validate_extra_args(args: &[String]) -> Result<(), ValidateError> 
         is_value = takes_next_token(arg);
     }
     Ok(())
+}
+
+impl OpenSshOptions {
+    /// Checks `args` as [`OpenSshOptions::extra_args`]: the rules every Tunnel is saved and
+    /// started with.
+    pub fn check_extra_args(args: &[String]) -> Result<(), ValidateError> {
+        validate_extra_args(args)
+    }
 }
 
 /// Mirror of the TCP keepalive range checks in `Config::validate` (Linux kernel limits).
@@ -508,6 +525,7 @@ mod tests {
 
     fn target_hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "target".into(),
             name: "target".into(),
             host: HostProfile {
@@ -621,6 +639,8 @@ mod tests {
         for arg in [
             "-F", "-Fconfig", "-J", "-Jjump", "-i", "-i/path", "-O", "-Ocheck", "-S",
             "-S/tmp/ctl", "-A", "-a", "-W", "-Whost:22", "-I", "-I/tmp/evil.so", "-E", "-E/tmp/log",
+            "-p", "-p2222", "-l", "-lroot", "-L", "-L8080:db:80", "-R", "-R9090:db:90", "-D", "-D1080",
+            "-g", "-X", "-Y", "-w", "-w0:0",
         ] {
             assert!(denied(&[arg]), "{arg} must be rejected");
         }
@@ -628,7 +648,8 @@ mod tests {
 
     #[test]
     fn denylist_rejects_flags_inside_a_cluster() {
-        for arg in ["-vA", "-qa", "-vFconfig", "-vvi/path", "-CS/tmp/ctl", "-voProxyCommand=x", "-vI/tmp/evil.so", "-vE/tmp/log"] {
+        for arg in ["-vA", "-qa", "-vFconfig", "-vvi/path", "-CS/tmp/ctl", "-voProxyCommand=x", "-vI/tmp/evil.so", "-vE/tmp/log",
+            "-vp2222", "-Cg", "-vX", "-4Y", "-vL8080:db:80", "-vD1080", "-voPort=2222"] {
             assert!(denied(&[arg]), "{arg} must be rejected");
         }
     }
@@ -670,9 +691,35 @@ mod tests {
     }
 
     #[test]
+    fn denylist_covers_endpoint_and_forwarding_options() {
+        for option in [
+            "User", "Port", "ForwardX11", "ForwardX11Trusted", "GatewayPorts", "LocalForward",
+            "RemoteForward", "DynamicForward", "Tunnel", "TunnelDevice", "ClearAllForwardings",
+        ] {
+            assert_eq!(denylisted_flag(&format!("-o{option}=x")), Some(option));
+            assert!(denied(&["-o", &format!("{option} x")]), "-o '{option} x' must be rejected");
+        }
+        for args in [
+            &["-p", "2222"][..],
+            &["-vp", "2222", "-C"],
+            &["-l", "root"],
+            &["-L", "8080:localhost:80", "-R", "9090:localhost:90"],
+            &["-D", "0.0.0.0:1080"],
+            &["-w", "0:0"],
+        ] {
+            assert!(denied(args), "{args:?} must be rejected");
+        }
+        let args = ["-L".to_string(), "8080:localhost:80".to_string()];
+        assert!(matches!(
+            OpenSshOptions::check_extra_args(&args),
+            Err(ValidateError::IsolationDenylist { flag: "L", .. })
+        ));
+    }
+
+    #[test]
     fn denylist_rejects_the_end_of_options_marker() {
         assert_eq!(denylisted_flag("--"), Some("--"));
-        for args in [&["--"][..], &["-v", "--"], &["--", "evil.example.com"], &["-p", "--"]] {
+        for args in [&["--"][..], &["-v", "--"], &["--", "evil.example.com"], &["-c", "--"]] {
             assert!(denied(args), "{args:?} must be rejected");
         }
     }
@@ -687,12 +734,12 @@ mod tests {
             &["-"],
             &[""],
             // The value is attached, or already given.
-            &["-p2222", "evil.example.com"],
+            &["-caes256-ctr", "evil.example.com"],
             &["-oCompression=yes", "evil.example.com"],
-            &["-p", "2222", "evil.example.com"],
-            // `p` is the value of `-l`, and `-p` is the value of `-o`.
-            &["-lp", "evil.example.com"],
-            &["-o", "-p", "evil.example.com"],
+            &["-c", "aes256-ctr", "evil.example.com"],
+            // `m` is the value of `-c`, and `-m` is the value of `-o`.
+            &["-cm", "evil.example.com"],
+            &["-o", "-m", "evil.example.com"],
         ] {
             let args: Vec<String> = args.iter().map(ToString::to_string).collect();
             assert!(
@@ -725,12 +772,10 @@ mod tests {
             &["-vvv"],
             &["-C"],
             &["-4"],
-            &["-p", "2222"],
-            &["-p2222"],
-            &["-lFoo"],
+            &["-o", "ConnectTimeout=10"],
+            &["-oServerAliveInterval=30"],
             &["-c", "aes256-gcm@openssh.com"],
-            &["-vp", "2222", "-C"],
-            &["-L", "8080:localhost:80", "-R", "9090:localhost:90"],
+            &["-vc", "aes256-gcm@openssh.com", "-C"],
         ] {
             assert!(!denied(args), "{args:?} must be allowed");
         }

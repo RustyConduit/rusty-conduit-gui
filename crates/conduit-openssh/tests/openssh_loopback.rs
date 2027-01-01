@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,9 @@ struct NodeState {
     password_attempts: AtomicUsize,
     key_accepts: AtomicUsize,
     forwards: AtomicUsize,
+    /// Takes the password only as the answer to a keyboard-interactive prompt, as PAM can.
+    pam_only: AtomicBool,
+    keyboard_answers: AtomicUsize,
 }
 
 struct NodeHandler {
@@ -40,11 +43,29 @@ impl server::Handler for NodeHandler {
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, russh::Error> {
         self.state.password_attempts.fetch_add(1, Ordering::SeqCst);
-        Ok(if password == PASSWORD {
-            Auth::Accept
-        } else {
-            Auth::reject()
-        })
+        let accepted = password == PASSWORD && !self.state.pam_only.load(Ordering::SeqCst);
+        Ok(if accepted { Auth::Accept } else { Auth::reject() })
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth, russh::Error> {
+        if !self.state.pam_only.load(Ordering::SeqCst) {
+            return Ok(Auth::reject());
+        }
+        let Some(mut response) = response else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Password: ".into(), false)].into(),
+            });
+        };
+        self.state.keyboard_answers.fetch_add(1, Ordering::SeqCst);
+        let accepted = response.next().is_some_and(|answer| answer[..] == *PASSWORD.as_bytes());
+        Ok(if accepted { Auth::Accept } else { Auth::reject() })
     }
 
     async fn auth_publickey(
@@ -158,6 +179,7 @@ fn key_hop(index: usize, node: &Node, key: &Arc<PrivateKey>) -> SupervisorHop {
         port: node.port,
         user: "tester".into(),
         password: None,
+        allow_kbd_interactive: false,
         agent: Some(Arc::new(agent)),
     }
 }
@@ -169,6 +191,7 @@ fn password_hop(index: usize, node: &Node, password: &str) -> SupervisorHop {
         port: node.port,
         user: "tester".into(),
         password: Some(Zeroizing::new(password.to_string())),
+        allow_kbd_interactive: false,
         agent: None,
     }
 }
@@ -313,6 +336,35 @@ async fn single_hop_password_auth_via_askpass() {
     assert_socks_echo(supervisor.socks_addr(), echo).await;
     assert_eq!(node.state.password_attempts.load(Ordering::SeqCst), 1);
     supervisor.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keyboard_interactive_answers_only_when_the_hop_allows_it() {
+    let node = spawn_node(None).await;
+    node.state.pam_only.store(true, Ordering::SeqCst);
+    let hops = vec![password_hop(0, &node, PASSWORD)];
+    let error = OpenSshSupervisor::start(options(hops, pin_all(&[&node])).await).await.unwrap_err();
+    assert!(matches!(error, OpenSshError::AuthFailed(_)), "{error}");
+    assert_eq!(node.state.keyboard_answers.load(Ordering::SeqCst), 0);
+
+    let mut hop = password_hop(0, &node, PASSWORD);
+    hop.allow_kbd_interactive = true;
+    let echo = spawn_echo().await;
+    let supervisor =
+        OpenSshSupervisor::start(options(vec![hop], pin_all(&[&node])).await).await.unwrap();
+    assert_socks_echo(supervisor.socks_addr(), echo).await;
+    assert_eq!(node.state.keyboard_answers.load(Ordering::SeqCst), 1);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hop_without_a_password_never_tries_one() {
+    let key = user_key();
+    let node = spawn_node(None).await;
+    let hops = vec![key_hop(0, &node, &key)];
+    let error = OpenSshSupervisor::start(options(hops, pin_all(&[&node])).await).await.unwrap_err();
+    assert!(matches!(error, OpenSshError::AuthFailed(_)), "{error}");
+    assert_eq!(node.state.password_attempts.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

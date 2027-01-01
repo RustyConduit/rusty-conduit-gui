@@ -1605,6 +1605,7 @@ mod tests {
 
     fn scripted_hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "hop".into(),
             name: "hop".into(),
             host: HostProfile {
@@ -1833,6 +1834,7 @@ mod tests {
 
         fn tunnel(&self, node: &Node, password: &str) -> Tunnel {
             let hop = HopEntry {
+                allow_kbd_interactive: false,
                 hop_id: "hop-0".into(),
                 name: "hop-0".into(),
                 host: HostProfile {

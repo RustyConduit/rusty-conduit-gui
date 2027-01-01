@@ -104,6 +104,10 @@ pub(super) fn edit_upstream_profiles(
     changed
 }
 
+fn uses_client_password(proxy: &Proxy, secret: &SecretRef) -> bool {
+    proxy.inbound_auth.as_ref().is_some_and(|auth| auth.password_secret_ref == *secret)
+}
+
 /// Tunnels whose hop auth an edit changed.
 #[derive(Default)]
 pub(super) struct AuthChanges {
@@ -160,7 +164,13 @@ fn key_usage(config: &AppConfig, id: &KeyId) -> Usage {
 fn secret_usage(config: &AppConfig, secret: &SecretRef) -> Usage {
     let hops = usage_of(config, |m| matches!(m, AuthMethod::Password { secret: s } if s == secret));
     let upstream = profile_usage(config, |p| uses_upstream_password(p, secret));
-    Usage { proxies: upstream.proxies, library_profiles: upstream.library_profiles, ..hops }
+    let mut proxies = upstream.proxies;
+    for proxy in config.proxies.iter().filter(|p| uses_client_password(p, secret)) {
+        if !proxies.iter().any(|p| p.id == proxy.id.as_uuid()) {
+            proxies.push(proxy_ref(proxy));
+        }
+    }
+    Usage { proxies, library_profiles: upstream.library_profiles, ..hops }
 }
 
 /// Applies `edit` to every host's and hop's auth list, returning the Tunnels it changed.
@@ -368,8 +378,9 @@ impl AppController {
             .map(|r| r.r#type)
     }
 
-    /// Stores a password. With `existing`, rotates it: every reference moves to the new record
-    /// and the old record is destroyed.
+    /// Stores a hop password or a Proxy's client sign-in password. With `existing`, rotates it:
+    /// every reference moves to the new record and the old record is destroyed. A running Proxy
+    /// asks for a changed client password after a restart.
     pub fn set_password_secret(
         &self,
         existing: Option<&SecretRef>,
@@ -387,7 +398,7 @@ impl AppController {
         if let Some(old) = existing {
             let replacement = secret_ref.clone();
             let moved = self.mutate_config(|config| {
-                Ok(edit_auth(config, |auth| {
+                let tunnels = edit_auth(config, |auth| {
                     for method in auth.iter_mut() {
                         if let AuthMethod::Password { secret } = method {
                             if secret == old {
@@ -395,9 +406,19 @@ impl AppController {
                             }
                         }
                     }
-                }))
+                });
+                let mut proxies = Vec::new();
+                for proxy in &mut config.proxies {
+                    if let Some(auth) =
+                        proxy.inbound_auth.as_mut().filter(|a| a.password_secret_ref == *old)
+                    {
+                        auth.password_secret_ref = replacement.clone();
+                        proxies.push(proxy.clone());
+                    }
+                }
+                Ok((tunnels, proxies))
             });
-            let changed = match moved {
+            let (changed, proxies) = match moved {
                 Ok(changed) => changed,
                 Err(error) => {
                     let _ = self.vault_write().delete_secret(&record);
@@ -405,6 +426,7 @@ impl AppController {
                 }
             };
             self.sync_auth_changes(changed);
+            self.sync_proxies(proxies);
             self.vault_write().delete_secret(&old.to_string())?;
         }
         Ok(SecretMeta { secret_ref, has_secret: true })
@@ -456,9 +478,10 @@ impl AppController {
         Ok(SecretMeta { secret_ref, has_secret: true })
     }
 
-    /// Deletes a password: a hop password or an upstream proxy password. Same `force` contract
-    /// as [`Self::delete_key`]; forcing also stops running Proxies that used it, since they hold
-    /// it in memory. Key and CA records are refused, because they must go through `delete_key`
+    /// Deletes a password: a hop, client sign-in, or upstream proxy password. Same `force`
+    /// contract as [`Self::delete_key`]; forcing also stops running Proxies that used it, since
+    /// they hold it in memory. A Proxy whose client password is gone keeps asking for sign-in, so
+    /// it does not start again until a new password is set. Key and CA records are refused, because they must go through `delete_key`
     /// and `delete_mitm_ca`.
     pub async fn delete_secret(&self, secret: &SecretRef, force: bool) -> Result<DeleteResult, AppError> {
         let controller = self.clone();
@@ -475,7 +498,8 @@ impl AppController {
         Ok(outcome)
     }
 
-    /// The config half of [`Self::delete_secret`]: drops every reference to the secret.
+    /// The config half of [`Self::delete_secret`]: drops every reference to the secret, except a
+    /// Proxy's client sign-in, which without it would be open to everyone.
     fn detach_secret(
         &self,
         secret: &SecretRef,
@@ -503,11 +527,16 @@ impl AppController {
             let changed = edit_auth(config, |auth| {
                 auth.retain(|m| !matches!(m, AuthMethod::Password { secret: s } if s == secret));
             });
-            let proxies = edit_upstream_profiles(config, |profile| {
+            let mut proxies = edit_upstream_profiles(config, |profile| {
                 if uses_upstream_password(profile, secret) {
                     profile.password = None;
                 }
             });
+            for proxy in config.proxies.iter().filter(|p| uses_client_password(p, secret)) {
+                if !proxies.iter().any(|p| p.id == proxy.id) {
+                    proxies.push(proxy.clone());
+                }
+            }
             Ok((changed, proxies))
         })?;
         self.sync_auth_changes(changed);

@@ -11,6 +11,10 @@
 //! [`merge_external_toml`] folds a parsed file into the running [`Proxy`], keeping the app-owned
 //! fields (`id`, `name`, `source`, `autostart`, `enabled`, `mitm`) and the vaulted password of
 //! every profile whose name, kind, host, port, and username still match. Inline passwords in the file are never kept.
+//!
+//! Whoever can edit the file could make the app write a chosen log file, or send a chosen file or
+//! environment variable to a chosen upstream. [`unapproved_changes`] finds such settings. A file
+//! with any is not applied at all until the user approves them ([`PendingExternalToml`]).
 
 use std::future::Future;
 use std::ffi::OsString;
@@ -20,12 +24,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use conduit_core::{
-    import_rusty_conduit_switch_toml, Proxy, SwitchTomlImport, UpstreamPasswordSource,
+    import_rusty_conduit_switch_toml, Proxy, SwitchTomlImport, UpstreamKind, UpstreamPasswordSource,
 };
 use notify::{RecursiveMode, Watcher};
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 /// Shortest poll / coalescing window.
 pub const MIN_DEBOUNCE_MS: u64 = 250;
@@ -201,29 +207,133 @@ where
     TomlWatcherHandle { token, task }
 }
 
+/// Which setting of a linked file needs the user's approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalTomlSetting {
+    HttpAccessLog,
+    SocksLog,
+    PasswordFile,
+    PasswordEnv,
+}
+
+/// The upstream a linked file would send a password to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExternalTomlUpstream {
+    pub name: String,
+    pub kind: UpstreamKind,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub username: Option<String>,
+}
+
+/// One setting of a linked file that the Proxy does not use yet. Approving it covers this exact
+/// value for this exact upstream, and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExternalTomlChange {
+    pub setting: ExternalTomlSetting,
+    /// The path, or the name of the environment variable. Never what either one holds.
+    pub value: String,
+    /// Where the password would go. `None` for a log path.
+    pub upstream: Option<ExternalTomlUpstream>,
+}
+
+/// A linked file that waits for the user's approval. None of its settings are in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingExternalToml {
+    /// Names this set of changes, so that an approval cannot cover others that replaced it.
+    pub id: Uuid,
+    pub path: PathBuf,
+    pub changes: Vec<ExternalTomlChange>,
+}
+
+/// The log paths, password files, and password variables of `proposed` that `current` does not
+/// hold. A password source counts as held only by a profile with the same name, kind, host, port,
+/// and username.
+pub fn unapproved_changes(current: &Proxy, proposed: &Proxy) -> Vec<ExternalTomlChange> {
+    let mut changes = Vec::new();
+    for (setting, held, path) in [
+        (
+            ExternalTomlSetting::HttpAccessLog,
+            &current.logging.http_access_log,
+            &proposed.logging.http_access_log,
+        ),
+        (ExternalTomlSetting::SocksLog, &current.logging.socks_log, &proposed.logging.socks_log),
+    ] {
+        if let Some(path) = path.as_ref().filter(|_| held != path) {
+            changes.push(ExternalTomlChange {
+                setting,
+                value: path.to_string_lossy().into_owned(),
+                upstream: None,
+            });
+        }
+    }
+    for profile in &proposed.profiles {
+        let (setting, value) = match &profile.password {
+            Some(UpstreamPasswordSource::File(path)) => {
+                (ExternalTomlSetting::PasswordFile, path.to_string_lossy().into_owned())
+            }
+            Some(UpstreamPasswordSource::Env(var)) => (ExternalTomlSetting::PasswordEnv, var.clone()),
+            Some(UpstreamPasswordSource::Vault(_)) | None => continue,
+        };
+        let held = current.profiles.iter().any(|p| {
+            p.name == profile.name
+                && p.kind == profile.kind
+                && p.host == profile.host
+                && p.port == profile.port
+                && p.username == profile.username
+                && p.password == profile.password
+        });
+        if !held {
+            changes.push(ExternalTomlChange {
+                setting,
+                value,
+                upstream: Some(ExternalTomlUpstream {
+                    name: profile.name.clone(),
+                    kind: profile.kind.clone(),
+                    host: profile.host.clone(),
+                    port: profile.port,
+                    username: profile.username.clone(),
+                }),
+            });
+        }
+    }
+    changes
+}
+
 /// A linked file folded into a Proxy.
 #[derive(Debug, Clone)]
 pub struct ExternalTomlMerge {
     pub proxy: Proxy,
     /// Import notes, for the Proxy's log.
     pub warnings: Vec<String>,
+    /// What `proxy` holds that the current one does not and the user must approve. Unless this
+    /// is empty, or the user approved all of it, `proxy` must not be used.
+    pub unapproved: Vec<ExternalTomlChange>,
 }
 
 /// Folds an imported `rusty-conduit-switch` file into `current`: listeners, network, profiles,
-/// routing, filter, `socks_block_web`, and logging come from the file; everything else stays.
+/// routing, filter, `block_private_networks`, `socks_block_web`, and logging come from the file;
+/// everything else stays, the client sign-in included.
 /// A profile with no password source in the file keeps `current`'s vaulted password only when its
 /// name, kind, host, port, and username all match, so an edited file cannot send the password to
 /// another upstream. Inline passwords are dropped here (the extracted secrets are zeroized), never
 /// stored.
 pub fn merge_external_toml(current: &Proxy, imported: SwitchTomlImport) -> ExternalTomlMerge {
-    let SwitchTomlImport { proxy: file, extracted_secrets, mut warnings } = imported;
+    let SwitchTomlImport { proxy: file, extracted_secrets, requires_client_auth, mut warnings } = imported;
     // The importer notes "moved to the Vault", which link mode does not do.
     warnings.retain(|w| !w.contains("inline password moved to the Vault"));
+    if requires_client_auth {
+        // Only reached when `current` has its own client sign-in, which is kept.
+        warnings.retain(|w| !w.starts_with("[auth]"));
+        warnings.push("[auth] is ignored: clients sign in with the credentials set in the app".into());
+    }
     let mut proxy = current.clone();
     proxy.listeners = file.listeners;
     proxy.network = file.network;
     proxy.routing = file.routing;
     proxy.filter = file.filter;
+    proxy.block_private_networks = file.block_private_networks;
     proxy.socks_block_web = file.socks_block_web;
     proxy.logging = file.logging;
     proxy.profiles = file.profiles;
@@ -269,12 +379,20 @@ pub fn merge_external_toml(current: &Proxy, imported: SwitchTomlImport) -> Exter
         });
     }
     drop(extracted_secrets);
-    ExternalTomlMerge { proxy, warnings }
+    let unapproved = unapproved_changes(current, &proxy);
+    ExternalTomlMerge { proxy, warnings, unapproved }
 }
 
-/// Parses `text` as a `rusty-conduit-switch` file and folds it into `current`.
+/// Parses `text` as a `rusty-conduit-switch` file and folds it into `current`. A file with
+/// `[auth]` is rejected unless `current` has its own client sign-in: serving it without one would
+/// open the Proxy to everyone.
 pub fn merge_external_toml_text(current: &Proxy, text: &str) -> Result<ExternalTomlMerge, String> {
     let imported = import_rusty_conduit_switch_toml(text, &current.name).map_err(|e| e.to_string())?;
+    if imported.requires_client_auth && current.inbound_auth.is_none() {
+        return Err("it has an [auth] table, which link mode cannot read: turn on \"Require \
+                    sign-in\" on the Proxy's Listeners tab first"
+            .into());
+    }
     Ok(merge_external_toml(current, imported))
 }
 
@@ -440,6 +558,73 @@ target = "corp"
         assert!(on.proxy.socks_block_web);
         let off = merge_external_toml_text(&current, V1).unwrap();
         assert!(!off.proxy.socks_block_web, "the linked file has no socks_block_web");
+    }
+
+    #[test]
+    fn merge_refuses_an_auth_table_unless_the_app_has_its_own_sign_in() {
+        let text = format!("block_private = true\n{V1}\n[auth]\nusername = \"u\"\npassword = \"auth-canary\"\n");
+        let error = merge_external_toml_text(&Proxy::default(), &text).unwrap_err();
+        assert!(error.contains("[auth]") && !error.contains("auth-canary"), "{error}");
+
+        let own = conduit_core::ProxyInboundAuth {
+            username: "alice".into(),
+            password_secret_ref: SecretRef::new(),
+        };
+        let current = Proxy { inbound_auth: Some(own.clone()), ..Proxy::default() };
+        let merged = merge_external_toml_text(&current, &text).unwrap();
+        assert_eq!(merged.proxy.inbound_auth, Some(own.clone()));
+        assert!(merged.proxy.block_private_networks);
+        assert!(merged.warnings.iter().any(|w| w.starts_with("[auth] is ignored")), "{:?}", merged.warnings);
+        // A file without the table never turns the app's sign-in off.
+        assert_eq!(merge_external_toml_text(&current, V1).unwrap().proxy.inbound_auth, Some(own));
+    }
+
+    #[test]
+    fn merge_lists_new_and_changed_password_sources_and_log_paths() {
+        let text = "[logging]\nhttp_access_log = \"/var/tmp/a.log\"\nsocks_log = \"/var/tmp/s.log\"\n\
+                    [profiles.corp]\ntype = \"http\"\nhost = \"10.0.0.2\"\nport = 3128\nusername = \"alice\"\n\
+                    password_env = \"CORP_PW\"\n\
+                    [profiles.lab]\ntype = \"socks5\"\nhost = \"10.0.0.3\"\nport = 1080\n\
+                    password_file = \"/run/secrets/lab\"\n";
+        let merged = merge_external_toml_text(&Proxy::default(), text).unwrap();
+        let found: Vec<_> = merged
+            .unapproved
+            .iter()
+            .map(|c| (c.setting, c.value.as_str(), c.upstream.as_ref().map(|u| u.name.as_str())))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (ExternalTomlSetting::HttpAccessLog, "/var/tmp/a.log", None),
+                (ExternalTomlSetting::SocksLog, "/var/tmp/s.log", None),
+                (ExternalTomlSetting::PasswordEnv, "CORP_PW", Some("corp")),
+                (ExternalTomlSetting::PasswordFile, "/run/secrets/lab", Some("lab")),
+            ]
+        );
+
+        // Once the Proxy holds them, the same file needs no approval, and neither does less.
+        let held = merged.proxy;
+        assert!(merge_external_toml_text(&held, text).unwrap().unapproved.is_empty());
+        assert!(merge_external_toml_text(&held, V1).unwrap().unapproved.is_empty());
+
+        // Any change to the source or to where it goes does. So does swapping the log files.
+        for (from, to) in [
+            ("CORP_PW", "AWS_SECRET_ACCESS_KEY"),
+            ("10.0.0.2", "evil.example"),
+            ("port = 3128", "port = 3129"),
+            ("\"alice\"", "\"mallory\""),
+            ("type = \"http\"", "type = \"https\""),
+            ("[profiles.corp]", "[profiles.corp2]"),
+            ("password_file = \"/run/secrets/lab\"", "password_env = \"/run/secrets/lab\""),
+            ("/run/secrets/lab", "/home/v/.ssh/id_ed25519"),
+            ("http_access_log = \"/var/tmp/a.log\"", "http_access_log = \"/var/tmp/s.log\""),
+            ("/var/tmp/s.log", "/home/v/.bashrc"),
+        ] {
+            let edited = text.replacen(from, to, 1);
+            assert_ne!(edited, text);
+            let changes = merge_external_toml_text(&held, &edited).unwrap().unapproved;
+            assert_eq!(changes.len(), 1, "{from} -> {to}: {changes:?}");
+        }
     }
 
     #[test]

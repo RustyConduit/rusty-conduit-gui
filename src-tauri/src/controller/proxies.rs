@@ -10,8 +10,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use conduit_core::{
-    validate_proxy_with_tunnels, AppConfig, Proxy, ProxyId, RouteInbound, TunnelId, TunnelStartMode,
-    UpstreamKind, UpstreamPasswordSource, UpstreamProfile,
+    validate_proxy_with_tunnels, AppConfig, Proxy, ProxyId, RouteInbound, SourceMode, TunnelId,
+    TunnelStartMode, UpstreamKind, UpstreamPasswordSource, UpstreamProfile,
 };
 use conduit_runtime::{
     LogLine, ProxyError, ProxySnapshot, ProxyState, RouteTestResult, UpstreamProbeResult,
@@ -22,7 +22,7 @@ use rusty_conduit_engine::logging::AccessRecord;
 use rusty_conduit_engine::routing::{PROFILE_BLOCK, PROFILE_DIRECT};
 use serde::Serialize;
 
-use super::keys::require_name;
+use super::keys::{require_name, PASSWORD_RECORD};
 use super::{AppController, AppError};
 
 /// Longest Test Upstream timeout the UI may ask for.
@@ -145,10 +145,14 @@ fn check_profile_refs(
 
 impl AppController {
     fn upstream_records(&self) -> HashSet<String> {
+        self.records_of(UPSTREAM_PASSWORD_RECORD)
+    }
+
+    fn records_of(&self, kind: &str) -> HashSet<String> {
         self.vault_read()
             .list_keys()
             .into_iter()
-            .filter(|r| r.r#type == UPSTREAM_PASSWORD_RECORD)
+            .filter(|r| r.r#type == kind)
             .map(|r| r.id)
             .collect()
     }
@@ -179,6 +183,11 @@ impl AppController {
             proxy.id = ProxyId::new();
         }
         proxy.name = require_name(&proxy.name)?;
+        if let Some(auth) = &proxy.inbound_auth {
+            if !self.records_of(PASSWORD_RECORD).contains(&auth.password_secret_ref.to_string()) {
+                return Err(not_found("client password", &auth.password_secret_ref));
+            }
+        }
         let records = self.upstream_records();
         let controller = self.clone();
         let saved = proxy.clone();
@@ -207,6 +216,23 @@ impl AppController {
         let snapshot = self.proxies().snapshot(saved.id)?;
         let reloaded = before.is_some_and(|b| snapshot.config_generation > b.config_generation);
         Ok(ProxySaveResult { profile: saved, snapshot, reloaded, reload_error })
+    }
+
+    /// [`Self::upsert_proxy`] for a Proxy the page sends. A linked file must be the saved one:
+    /// linking another needs `link_proxy_external_toml`, which takes a file the user picked.
+    pub async fn upsert_proxy_from_page(&self, proxy: Proxy) -> Result<ProxySaveResult, AppError> {
+        if let SourceMode::ExternalToml { path, .. } = &proxy.source {
+            let saved = self.config_snapshot().proxies.into_iter().find(|p| p.id == proxy.id);
+            let linked = saved.is_some_and(|saved| {
+                matches!(&saved.source, SourceMode::ExternalToml { path: linked, .. } if linked == path)
+            });
+            if !linked {
+                return Err(AppError::Invalid(
+                    "link a file with Link to External TOML instead of saving its path".into(),
+                ));
+            }
+        }
+        self.upsert_proxy(proxy).await
     }
 
     /// Stops a Proxy and removes it.
@@ -323,7 +349,8 @@ impl AppController {
         Ok(self.proxies().test_route_live(proxy, raw_target, inbound)?)
     }
 
-    /// Test Upstream: dials `host:port` through the draft `proxy`'s profile, with timing.
+    /// Test Upstream: dials `host:port` through the draft `proxy`'s profile, with timing. A
+    /// profile with a password must already be saved with the same password and endpoint.
     pub async fn test_upstream(
         &self,
         proxy: &Proxy,
@@ -336,7 +363,8 @@ impl AppController {
             return Err(AppError::Invalid("the timeout must be greater than 0".into()));
         }
         let timeout = Duration::from_millis(timeout_ms).min(MAX_PROBE_TIMEOUT);
-        Ok(self.proxies().test_upstream(proxy, profile_name, host, port, timeout).await?)
+        let library = self.config_snapshot().profile_library;
+        Ok(self.proxies().test_upstream(proxy, &library, profile_name, host, port, timeout).await?)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -462,8 +490,8 @@ mod tests {
     use super::super::SecretInput;
     use super::*;
     use conduit_core::{
-        ListenerConfig, MitmConfig, RouteOneOrMany, RoutingRule, RoutingTablesConfig, SecretRef,
-        Tunnel, rule_to_target,
+        ListenerConfig, MitmConfig, ProxyInboundAuth, RouteOneOrMany, RoutingRule,
+        RoutingTablesConfig, SecretRef, Tunnel, rule_to_target,
     };
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -686,6 +714,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proxies_test_upstream_never_sends_a_password_to_an_unsaved_endpoint() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        open.set_nonblocking(true).unwrap();
+        let port = open.local_addr().unwrap().port();
+        let secret = c.set_upstream_password(None, SecretInput::new("probe-canary")).await.unwrap();
+        let password_file = dir.path().join("password");
+        std::fs::write(&password_file, "probe-canary").unwrap();
+        for source in [
+            UpstreamPasswordSource::Vault(secret.secret_ref),
+            UpstreamPasswordSource::File(password_file),
+            UpstreamPasswordSource::Env("PATH".into()),
+        ] {
+            // Saved for port 9 only; the draft points the same password at `port`.
+            c.upsert_library_profile(http_profile("shared", 9, Some(source.clone()))).unwrap();
+            let mut draft = proxy("draft");
+            draft.profiles = vec![http_profile("corp", port, Some(source.clone()))];
+            let refused = c.test_upstream(&draft, "corp", "example.com", 80, 2_000).await;
+            assert!(
+                matches!(refused, Err(AppError::Proxy(ProxyError::UnsavedCredential(_)))),
+                "{source:?}: {refused:?}"
+            );
+            assert!(open.accept().is_err(), "{source:?}: a refused probe must not dial");
+            // The endpoint the library saved it for is fine, under any profile name.
+            draft.profiles[0].port = Some(9);
+            assert!(c.test_upstream(&draft, "corp", "example.com", 80, 2_000).await.is_ok());
+        }
+    }
+
+    #[tokio::test]
     async fn proxies_profile_library_crud() {
         let dir = TempDir::new();
         let c = controller(&dir);
@@ -749,6 +808,43 @@ mod tests {
         assert_eq!(c.proxy_profile(p.id).unwrap().profiles[0].password, None);
         assert_eq!(c.list_profile_library()[0].password, None);
         assert!(c.record_type(&second.secret_ref.to_string()).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn proxies_client_sign_in_passwords_rotate_and_a_forced_delete_fails_closed() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let sign_in = |secret: &SecretRef| {
+            Some(ProxyInboundAuth { username: "alice".into(), password_secret_ref: secret.clone() })
+        };
+        // Only an existing hop/client password record will do.
+        let upstream = c.set_upstream_password(None, SecretInput::new("up")).await.unwrap().secret_ref;
+        for wrong in [SecretRef::new(), upstream] {
+            let refused = Proxy { inbound_auth: sign_in(&wrong), ..proxy("bad") };
+            assert!(matches!(c.upsert_proxy(refused).await, Err(AppError::NotFound { .. })));
+        }
+
+        let first = c.set_password_secret(None, SecretInput::new("one")).unwrap().secret_ref;
+        let draft = Proxy { inbound_auth: sign_in(&first), ..proxy("gate") };
+        let id = c.upsert_proxy(draft).await.unwrap().profile.id;
+        c.start_proxy(id).await.unwrap();
+
+        let second = c.set_password_secret(Some(&first), SecretInput::new("two")).unwrap().secret_ref;
+        assert_eq!(c.proxy_profile(id).unwrap().inbound_auth, sign_in(&second));
+        assert!(c.record_type(&first.to_string()).is_none());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !c.proxies().snapshot(id).unwrap().restart_required {
+            assert!(tokio::time::Instant::now() < deadline, "the running Proxy must hear of the rotation");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let refused = c.delete_secret(&second, false).await.unwrap();
+        assert_eq!((refused.deleted, refused.used_by), (false, 1));
+        assert_eq!(refused.usage.proxies[0].name, "gate");
+        assert!(c.delete_secret(&second, true).await.unwrap().deleted);
+        assert_eq!(c.proxies().snapshot(id).unwrap().state, ProxyState::Stopped);
+        assert!(c.proxy_profile(id).unwrap().inbound_auth.is_some(), "it still asks for sign-in");
+        assert!(c.start_proxy(id).await.is_err(), "never open without its password");
     }
 
     #[tokio::test(flavor = "multi_thread")]

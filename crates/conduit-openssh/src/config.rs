@@ -26,6 +26,11 @@ pub struct ConfigHop {
     /// is set, `ssh` offers an agent key only when it is listed here. Empty renders
     /// `IdentityFile none`, which also stops `ssh` trying its default `~/.ssh/id_*` files.
     pub identity_files: Vec<String>,
+    /// The askpass helper holds a password for this hop. Without one, `ssh` never asks for it.
+    pub has_password: bool,
+    /// Also answer a keyboard-interactive prompt with the password. Off, because the server
+    /// chooses what such a prompt asks for; some servers take passwords only this way (PAM).
+    pub allow_kbd_interactive: bool,
 }
 
 /// Everything needed to render one session's config.
@@ -135,6 +140,12 @@ fn render_config_for(config: &SessionConfig, windows: bool) -> Result<String, Co
         directive("ControlMaster", "no");
         directive("ControlPath", "none");
         directive("UpdateHostKeys", "no");
+        let yes_no = |on: bool| if on { "yes" } else { "no" };
+        directive("PasswordAuthentication", yes_no(hop.has_password));
+        let keyboard = yes_no(hop.has_password && hop.allow_kbd_interactive);
+        directive("KbdInteractiveAuthentication", keyboard);
+        // Before OpenSSH 8.7 this was an option of its own, which turned the other one on again.
+        directive("ChallengeResponseAuthentication", keyboard);
         directive("NumberOfPasswordPrompts", "1");
         directive("ServerAliveInterval", &alive_secs.to_string());
         directive(
@@ -167,6 +178,9 @@ fn fallback_stanza(known_hosts: &str) -> String {
         ("ControlMaster", "no"),
         ("ControlPath", "none"),
         ("UpdateHostKeys", "no"),
+        ("PasswordAuthentication", "no"),
+        ("KbdInteractiveAuthentication", "no"),
+        ("ChallengeResponseAuthentication", "no"),
         ("ForwardAgent", "no"),
     ] {
         out.push_str(&format!("    {name} {value}\n"));
@@ -270,6 +284,8 @@ mod tests {
             user: "alice".into(),
             identity_agent: None,
             identity_files: Vec::new(),
+            has_password: false,
+            allow_kbd_interactive: false,
         }
     }
 
@@ -307,6 +323,8 @@ mod tests {
             "ControlMaster no".to_string(),
             "ControlPath none".to_string(),
             "UpdateHostKeys no".to_string(),
+            "PasswordAuthentication no".to_string(),
+            "KbdInteractiveAuthentication no".to_string(),
             "NumberOfPasswordPrompts 1".to_string(),
             "ServerAliveInterval 30".to_string(),
             "ServerAliveCountMax 3".to_string(),
@@ -322,6 +340,39 @@ mod tests {
         assert!(!text.contains("ProxyJump"));
         assert!(!text.contains("~"));
         assert!(!text.contains(".ssh"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_ssh_offers_only_the_password_methods_a_hop_allows() {
+        let dir = RuntimeDir::create().unwrap();
+        let path = dir.path().join("config");
+        for (has_password, allow_kbd_interactive, password, keyboard) in [
+            (false, false, "no", "no"),
+            (false, true, "no", "no"),
+            (true, false, "yes", "no"),
+            (true, true, "yes", "yes"),
+        ] {
+            let target = ConfigHop { has_password, allow_kbd_interactive, ..hop("a", "127.0.0.1") };
+            let alias = hop_alias(&target);
+            let mut config = session(vec![target]);
+            config.config_path = path.to_str().unwrap().into();
+            write_config(&config).unwrap();
+            let output = std::process::Command::new("/usr/bin/ssh")
+                .args(["-G", "-F", path.to_str().unwrap(), "--", &alias])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+            assert!(output.status.success(), "{stderr}");
+            assert!(!stderr.contains("deprecated") && !stderr.contains("unsupported"), "{stderr}");
+            let effective = String::from_utf8(output.stdout).unwrap();
+            for line in [
+                format!("passwordauthentication {password}"),
+                format!("kbdinteractiveauthentication {keyboard}"),
+            ] {
+                assert!(effective.lines().any(|l| l == line), "missing {line}\n{effective}");
+            }
+        }
     }
 
     #[test]
@@ -464,6 +515,9 @@ mod tests {
                 "ControlMaster no",
                 "ControlPath none",
                 "UpdateHostKeys no",
+                "PasswordAuthentication no",
+                "KbdInteractiveAuthentication no",
+                "ChallengeResponseAuthentication no",
                 "ForwardAgent no",
             ]
         );
@@ -610,6 +664,8 @@ mod tests {
             "identityfile none".to_string(),
             "controlmaster false".to_string(),
             "updatehostkeys false".to_string(),
+            "passwordauthentication no".to_string(),
+            "kbdinteractiveauthentication no".to_string(),
             "forwardagent no".to_string(),
         ] {
             assert!(unknown.lines().any(|l| l == line), "missing {line}\n{unknown}");

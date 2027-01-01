@@ -19,6 +19,7 @@ import type {
   KeyView,
   LogLine,
   OpenSshBinaryInfo,
+  PickedFile,
   PortConflictReport,
   ProxySaveResult,
   ProxySnapshot,
@@ -116,6 +117,8 @@ export interface CommandResults {
   get_routed_hosts: RoutedHost[];
   clear_routed_hosts: void;
   check_openssh_binary: OpenSshBinaryInfo;
+  pick_open_file: PickedFile | null;
+  pick_save_file: PickedFile | null;
   export_config: ExportSummary;
   import_config: ImportSummary;
   preview_airswitch_import: AirSwitchPreview;
@@ -126,6 +129,8 @@ export interface CommandResults {
   link_proxy_external_toml: ProxySaveResult;
   unlink_proxy_external_toml: ProxySaveResult;
   reload_proxy_external_toml: ProxySaveResult;
+  approve_external_toml_changes: ProxySaveResult;
+  dismiss_external_toml_changes: ProxySnapshot;
   get_autostart: AutostartStatus;
   set_autostart: AutostartStatus;
   shell_ready: ShellSnapshot;

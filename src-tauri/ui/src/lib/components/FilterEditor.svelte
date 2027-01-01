@@ -20,6 +20,9 @@
     visible: boolean;
     running: boolean;
     onAllow: (host: string, includeSubdomains: boolean) => boolean;
+    /** Private and local networks are blocked too, which turns every allow rule into an exception. */
+    blockPrivate: boolean;
+    onBlockPrivate: (on: boolean) => void;
   }
 
   interface Props {
@@ -69,6 +72,7 @@
   const showLists = $derived(!!lists && (mode === "block" || mode === "block_except"));
   /** Derived, so that a change of the other `lists` fields does not drop a test result. */
   const chosen = $derived(lists?.chosen);
+  const blockPrivate = $derived(lists?.blockPrivate ?? false);
   const rules = $derived(mode === "allow" ? allow : mode === "block" ? block : []);
 
   let ruleText = $state("");
@@ -194,8 +198,8 @@
     try {
       const outcome =
         mode === "block_except"
-          ? await api.testFilterRules("block_except", block, target, allow, lists?.chosen)
-          : await api.testFilterRules(mode === "block" ? "block" : "allow", rules, target, undefined, lists?.chosen);
+          ? await api.testFilterRules("block_except", block, target, allow, lists?.chosen, blockPrivate)
+          : await api.testFilterRules(mode === "block" ? "block" : "allow", rules, target, undefined, lists?.chosen, blockPrivate);
       if (run === testRun) result = outcome;
     } catch (error) {
       if (run === testRun) testError = errorMessage(error);
@@ -210,6 +214,7 @@
     void allow;
     void block;
     void chosen;
+    void blockPrivate;
     void target;
     testRun += 1;
     testing = false;
@@ -220,7 +225,9 @@
 
 {#snippet editor()}
   {#if mode === "off"}
-    <p class="muted">No filter. Every destination is allowed.</p>
+    <p class="muted">
+      {blockPrivate ? "No other filter. Every public destination is allowed." : "No filter. Every destination is allowed."}
+    </p>
   {:else if mode === "block_except"}
     <p class="muted">
       Destinations in the {lists ? "blocklists above and in your own blocklist" : "blocklist"} are blocked unless they match an exception in the allowlist
@@ -290,7 +297,11 @@
   {:else}
     {@const activeList = mode === "allow" ? "allow" : "block"}
     <p class="muted">
-      {mode === "allow" ? "Only these destinations are allowed." : showLists ? "These destinations are blocked too." : "These destinations are blocked."}
+      {mode === "allow"
+        ? blockPrivate
+          ? "Exceptions to the private network block. Every public destination is allowed as well."
+          : "Only these destinations are allowed."
+        : showLists ? "These destinations are blocked too." : "These destinations are blocked."}
       {#if rules.length === 0}
         {#if !lists?.chosen.length}An empty list means no filter is active.{:else}The lists above still block.{/if}
       {/if}
@@ -375,6 +386,29 @@
       </button>
     {/each}
   </div>
+
+  {#if lists}
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={blockPrivate}
+        onchange={(e) => lists.onBlockPrivate(e.currentTarget.checked)}
+      />
+      Block private/local networks
+      <small class="muted">loopback, 10/8, 172.16/12, 192.168/16, link-local, and other local ranges</small>
+    </label>
+    {#if blockPrivate && mode === "allow"}
+      <p class="warning" role="status">
+        This is no longer an allowlist: with private networks blocked, your allow rules are only
+        exceptions to that block, and every public destination is allowed. Turn this off to allow
+        only your list.
+      </p>
+    {:else if blockPrivate && mode === "block_except" && allow.length > 0}
+      <p class="muted" role="status">
+        Your allowlist exceptions also apply here: a private address that matches one is allowed.
+      </p>
+    {/if}
+  {/if}
 
   {#if !showLists}{@render editor()}{/if}
 </section>

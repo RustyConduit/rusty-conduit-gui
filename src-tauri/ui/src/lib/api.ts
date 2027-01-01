@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import type { PickOptions } from "./fileDialog";
 import type {
   AccessRecordView,
   AirSwitchCommitResult,
@@ -190,9 +191,9 @@ export const api = {
   listHostKeyPins: () => call("list_host_key_pins"),
   resetHostKey: (hopId: string, host: string, port: number) =>
     call("reset_host_key", { hopId, host, port }),
-  /** Pins a hop's key from a `known_hosts` file at `path`, which the user must type. */
-  importKnownHost: (hopId: string, host: string, port: number, path: string) =>
-    call("import_known_host", { hopId, host, port, path }),
+  /** Pins a hop's key from a `known_hosts` file the user picked with `pickOpenFile`. */
+  importKnownHost: (hopId: string, host: string, port: number, token: string) =>
+    call("import_known_host", { hopId, host, port, token }),
 
   // Editor helpers.
   checkPortConflicts: (tunnelId: TunnelId | null, bind: string, httpPort: number, socksPort: number) =>
@@ -204,12 +205,14 @@ export const api = {
     target: string,
     allowRules?: string[],
     blockLists?: readonly string[],
+    blockPrivateNetworks = false,
   ) =>
     call("test_filter_rules", {
       mode,
       rules,
       ...(allowRules !== undefined ? { allowRules } : {}),
       ...(blockLists !== undefined ? { blockLists } : {}),
+      ...(blockPrivateNetworks ? { blockPrivateNetworks } : {}),
       target,
     }),
 
@@ -226,34 +229,43 @@ export const api = {
   checkOpensshBinary: (sshBin?: string) =>
     call("check_openssh_binary", { sshBin: sshBin ?? null }),
 
-  // Config export and import.
-  exportConfig: (path: string, includeSecrets = false, passphrase: string | null = null) =>
-    call("export_config", { path, includeSecrets, passphrase }),
-  importConfig: (path: string, passphrase: string | null = null, replaceExisting = false) =>
-    call("import_config", { path, passphrase, replaceExisting }),
+  // Native dialogs: the backend keeps the path and hands out a token.
+  pickOpenFile: (options: PickOptions) => call("pick_open_file", { options }),
+  pickSaveFile: (options: PickOptions) => call("pick_save_file", { options }),
+
+  // Config export and import. `token` comes from `pickOpenFile` or `pickSaveFile`.
+  exportConfig: (token: string, includeSecrets = false, passphrase: string | null = null) =>
+    call("export_config", { token, includeSecrets, passphrase }),
+  importConfig: (token: string, passphrase: string | null = null, replaceExisting = false) =>
+    call("import_config", { token, passphrase, replaceExisting }),
 
   // U4: AirSwitch `.bak` and CLI `config.toml` import / export, External TOML link mode.
-  previewAirswitchImport: (path: string) => call("preview_airswitch_import", { path }),
+  previewAirswitchImport: (token: string) => call("preview_airswitch_import", { token }),
   /** Imports as a new Proxy, or into `targetProxyId`. Refused with `vault_locked` while locked. */
   commitAirswitchImport: (
-    path: string,
+    token: string,
     proxyName: string | null = null,
     targetProxyId: ProxyId | null = null,
-  ) => call("commit_airswitch_import", { path, proxyName, targetProxyId }),
+  ) => call("commit_airswitch_import", { token, proxyName, targetProxyId }),
   /** `format` is detected from the file when `null`. */
-  previewTomlImport: (path: string, format: CliTomlFormat | null = null) =>
-    call("preview_toml_import", { path, format }),
-  commitTomlImport: (path: string, format: CliTomlFormat | null = null, name: string | null = null) =>
-    call("commit_toml_import", { path, format, name }),
-  /** Writes the file owner-only when `path` is given; otherwise only returns the text. */
-  exportProxyToml: (proxyId: ProxyId, format: CliTomlFormat, path: string | null = null) =>
-    call("export_proxy_toml", { proxyId, format, path }),
-  linkProxyExternalToml: (proxyId: ProxyId, path: string, debounceMs: number) =>
-    call("link_proxy_external_toml", { proxyId, path, debounceMs }),
+  previewTomlImport: (token: string, format: CliTomlFormat | null = null) =>
+    call("preview_toml_import", { token, format }),
+  commitTomlImport: (token: string, format: CliTomlFormat | null = null, name: string | null = null) =>
+    call("commit_toml_import", { token, format, name }),
+  /** Writes the file owner-only when `token` is given; otherwise only returns the text. */
+  exportProxyToml: (proxyId: ProxyId, format: CliTomlFormat, token: string | null = null) =>
+    call("export_proxy_toml", { proxyId, format, token }),
+  linkProxyExternalToml: (proxyId: ProxyId, token: string, debounceMs: number) =>
+    call("link_proxy_external_toml", { proxyId, token, debounceMs }),
   unlinkProxyExternalToml: (proxyId: ProxyId) =>
     call("unlink_proxy_external_toml", { proxyId }),
   reloadProxyExternalToml: (proxyId: ProxyId) =>
     call("reload_proxy_external_toml", { proxyId }),
+  /** `pendingId` names the changes the user was shown; others are never applied. */
+  approveExternalTomlChanges: (proxyId: ProxyId, pendingId: string) =>
+    call("approve_external_toml_changes", { proxyId, pendingId }),
+  dismissExternalTomlChanges: (proxyId: ProxyId, pendingId: string) =>
+    call("dismiss_external_toml_changes", { proxyId, pendingId }),
 
   // Proxies (v2).
   listProxies: () => call("list_proxies"),

@@ -7,6 +7,7 @@ import {
   caExpiry,
   checkStatus,
   clientTraffic,
+  externalTomlUpstream,
   formatBytes,
   formatDateTime,
   formatUptime,
@@ -264,6 +265,21 @@ describe("caExpiry", () => {
     assert.deepEqual(caExpiry(now + day + 60, now), { tone: "busy", label: "Expires in 1 day" });
     assert.deepEqual(caExpiry(now + 30 * day + 60, now), { tone: "busy", label: "Expires in 30 days" });
     assert.equal(caExpiry(now + 90 * day, now).tone, "ok");
+  });
+});
+
+describe("externalTomlUpstream", () => {
+  test("shows the whole destination an approval covers", () => {
+    const to = { name: "corp", kind: { type: "http" as const }, host: "proxy.example", port: 3128, username: "alice" };
+    assert.equal(externalTomlUpstream(to), "http://alice@proxy.example:3128");
+    assert.equal(
+      externalTomlUpstream({ ...to, kind: { type: "socks5" }, host: "::1", username: null }),
+      "socks5://[::1]:3128",
+    );
+    assert.equal(
+      externalTomlUpstream({ ...to, kind: { type: "https", tls_insecure_skip_verify: true }, port: null }),
+      "https://alice@proxy.example without checking its certificate",
+    );
   });
 });
 

@@ -253,6 +253,7 @@ fn hop_id(index: usize) -> String {
 
 fn hop(index: usize, node: &Node, auth: Vec<AuthMethod>) -> HopEntry {
     HopEntry {
+        allow_kbd_interactive: false,
         hop_id: hop_id(index),
         name: hop_id(index),
         host: HostProfile {

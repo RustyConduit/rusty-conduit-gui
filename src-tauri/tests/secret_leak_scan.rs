@@ -12,7 +12,7 @@ use std::time::Duration;
 use conduit_blocklists::{Download, Fetch};
 use conduit_core::{
     AuthMethod, CliTomlFormat, ForwardConfig, HopEntry, HostKeyLookup, HostKeyRecord, HostProfile, KeyId,
-    KeySource, KnownHostsStore, ListenerConfig, MitmCaId, MitmConfig, Proxy, RouteInbound,
+    KeySource, KnownHostsStore, ListenerConfig, MitmCaId, MitmConfig, Proxy, ProxyInboundAuth, RouteInbound,
     RouteOneOrMany, RoutingRule, RoutingTablesConfig, SecretRef, Timestamp, Tunnel, TunnelId,
     TunnelStartMode, UpstreamKind, UpstreamPasswordSource, UpstreamProfile,
 };
@@ -36,6 +36,8 @@ const KEY_PASS: &str = "leakscan-key-passphrase-e04c";
 const EXPORT_PASS: &str = "Leakscan-Export-Passphrase-a83b";
 const UPSTREAM: &str = "leakscan-upstream-password-3d9e";
 const UPSTREAM_USER: &str = "leakscan-user";
+const CLIENT: &str = "leakscan-client-password-8b27";
+const CLIENT_USER: &str = "leakscan-client";
 
 const FAST_ARGON: Argon2Params = Argon2Params {
     memory_kib: 8 * 1024,
@@ -171,7 +173,7 @@ impl Fixture {
             .unwrap()
             .id;
 
-        let mut forbidden: Vec<String> = [MASTER, PASSWORD, MITM, KEY_PASS, EXPORT_PASS, UPSTREAM]
+        let mut forbidden: Vec<String> = [MASTER, PASSWORD, MITM, KEY_PASS, EXPORT_PASS, UPSTREAM, CLIENT]
             .map(String::from)
             .to_vec();
         forbidden.push("PRIVATE KEY".into());
@@ -201,6 +203,7 @@ impl Fixture {
             name: name.into(),
             start_mode: TunnelStartMode::Manual { autostart: false },
             hops: vec![HopEntry {
+                allow_kbd_interactive: false,
                 hop_id: "hop-0".into(),
                 name: "hop-0".into(),
                 host: HostProfile {
@@ -327,10 +330,11 @@ async fn spawn_auth_rejecting_upstream() -> (u16, JoinHandle<()>) {
     (port, task)
 }
 
-/// Sends one `CONNECT` through a local Proxy and returns the response head.
-async fn connect_through(proxy_port: u16, target: &str) -> String {
+/// Sends one `CONNECT` through a local Proxy, signed in with `basic` if given, and returns the response head.
+async fn connect_through(proxy_port: u16, target: &str, basic: Option<&str>) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
-    let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+    let auth = basic.map(|b| format!("Proxy-Authorization: Basic {b}\r\n")).unwrap_or_default();
+    let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
     let mut buf = [0u8; 1024];
@@ -541,6 +545,8 @@ async fn generated_openssh_files_hold_no_secrets() {
                 user: "tester".into(),
                 identity_agent: Some(path_text("agent.sock")),
                 identity_files: vec![path_text("hop-0.pub")],
+                has_password: true,
+                allow_kbd_interactive: false,
             },
             ConfigHop {
                 hop_id: "hop-1".into(),
@@ -549,6 +555,8 @@ async fn generated_openssh_files_hold_no_secrets() {
                 user: "tester".into(),
                 identity_agent: None,
                 identity_files: Vec::new(),
+                has_password: true,
+                allow_kbd_interactive: false,
             },
         ],
         config_path: path_text("ssh_config"),
@@ -593,6 +601,11 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
     let mut fx = Fixture::new().await;
     // The upstream credentials as an HTTP Basic header would carry them.
     fx.forbidden.push(base64_encode(format!("{UPSTREAM_USER}:{UPSTREAM}").as_bytes()));
+    // The same for the sign-in that clients of the Proxy present.
+    let client_basic = base64_encode(format!("{CLIENT_USER}:{CLIENT}").as_bytes());
+    fx.forbidden.push(client_basic.clone());
+    let client_secret =
+        fx.controller.set_password_secret(None, SecretInput::new(CLIENT)).unwrap().secret_ref;
 
     let upstream_secret = fx
         .controller
@@ -611,6 +624,7 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
         .upsert_tunnel(Tunnel {
             name: "leaky-tunnel".into(),
             hops: vec![HopEntry {
+                allow_kbd_interactive: false,
                 hop_id: String::new(),
                 name: "hop-0".into(),
                 host: HostProfile {
@@ -652,6 +666,10 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
             socks_port: 0,
             ..ListenerConfig::default()
         },
+        inbound_auth: Some(ProxyInboundAuth {
+            username: CLIENT_USER.into(),
+            password_secret_ref: client_secret,
+        }),
         profiles: vec![
             vaulted("corp", upstream_port),
             vaulted("dead", closed_port),
@@ -720,7 +738,11 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
 
     // A running Proxy sends a CONNECT to the upstream, which rejects the credentials.
     fx.controller.start_proxy(proxy).await.unwrap();
-    let response = connect_through(proxy_port, "intranet.example:443").await;
+    let response = connect_through(proxy_port, "intranet.example:443", None).await;
+    assert!(response.starts_with("HTTP/1.1 407"), "the Proxy must ask for its sign-in");
+    assert_clean("sign-in response", response.as_bytes(), &fx.forbidden);
+    let response = connect_through(proxy_port, "intranet.example:443", Some(&client_basic)).await;
+    assert!(!response.starts_with("HTTP/1.1 407"), "the sign-in must be accepted");
     assert!(!response.starts_with("HTTP/1.1 200"), "the upstream must reject the CONNECT");
     assert_clean("proxy response", response.as_bytes(), &fx.forbidden);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -815,8 +837,8 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
         .export_config(&sealed, true, Some(SecretInput::new(EXPORT_PASS)))
         .unwrap();
     assert!(
-        summary.encrypted && summary.secret_count >= 4,
-        "keys, the MITM CA, and the vaulted upstream password are sealed"
+        summary.encrypted && summary.secret_count >= 5,
+        "keys, the MITM CA, and the vaulted upstream and client passwords are sealed"
     );
     assert_eq!((summary.proxy_count, summary.tunnel_count), (1, 1));
     let sealed_bytes = std::fs::read(&sealed).unwrap();
@@ -834,6 +856,7 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
         match fx.controller.export_proxy_toml(proxy, format, Some(file.clone())) {
             Ok(export) => {
                 assert!(export.toml.contains("password_env"), "the TOML names the env var");
+                assert!(export.toml.contains("CONDUIT_CLIENT_PASSWORD"), "and the client one");
                 assert_clean("cli toml export", export.toml.as_bytes(), &fx.forbidden);
                 let notes = serde_json::to_vec(&export.notes).unwrap();
                 assert_clean("cli toml export notes", &notes, &fx.forbidden);

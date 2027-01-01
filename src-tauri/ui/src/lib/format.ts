@@ -1,6 +1,6 @@
 // Pure display helpers shared by the shell components.
 
-import type { ListenerInfo, OpenSshBinaryInfo, SessionState } from "./types";
+import type { ExternalTomlChange, ListenerInfo, OpenSshBinaryInfo, SessionState } from "./types";
 
 export type StatusTone = "ok" | "busy" | "alert" | "idle";
 
@@ -182,6 +182,15 @@ export function caExpiry(notAfter: number, nowSeconds = Date.now() / 1000): CaEx
     return { tone: "busy", label: `Expires in ${days} ${days === 1 ? "day" : "days"}` };
   }
   return { tone: "ok", label: `Expires ${formatDate(notAfter)}` };
+}
+
+/** Where a linked file would send a password, such as `https://alice@proxy.example:443`. */
+export function externalTomlUpstream(upstream: NonNullable<ExternalTomlChange["upstream"]>): string {
+  const { kind, host, port, username } = upstream;
+  const bare = host ?? "an unknown host";
+  const shown = bare.includes(":") && !bare.startsWith("[") ? `[${bare}]` : bare;
+  const url = `${kind.type}://${username ? `${username}@` : ""}${shown}${port === null ? "" : `:${port}`}`;
+  return kind.type === "https" && kind.tls_insecure_skip_verify ? `${url} without checking its certificate` : url;
 }
 
 /** `current` followed by `incoming`, keeping the newest `max` items. Returns `current` itself when `incoming` is empty. */

@@ -202,7 +202,8 @@
       <span>
         The Advanced tab's extra arguments have
         {#each movable as match, index (match.indices[0])}{#if "forward" in match.result}{index > 0 ? ", " : " "}<code>{FLAG[match.result.forward.direction]} {forwardSpec(match.result.forward)}</code>{/if}{/each}.
-        Those only work with the OpenSSH engine. Move them here to run them with either engine.
+        Forward flags are no longer allowed there, so this Tunnel cannot be saved or started with them. Move
+        them here to run them with either engine.
       </span>
       <button type="button" onclick={moveFromExtraArgs}>Move here</button>
     </div>

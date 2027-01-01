@@ -3,6 +3,7 @@
 
 import { ApiError } from "./api";
 import { withFilter } from "./blockLists";
+import type { PickOptions } from "./fileDialog";
 import type {
   AccessRecordView,
   AirSwitchCommitResult,
@@ -17,6 +18,7 @@ import type {
   TomlImportCommitResult,
   TomlImportPreview,
   CaView,
+  PendingExternalToml,
   Proxy,
   ProxySaveResult,
   ProxySnapshot,
@@ -42,6 +44,7 @@ import type {
   LogLine,
   OpenSshBinaryInfo,
   PortConflict,
+  PickedFile,
   PortConflictReport,
   SessionProfile,
   ShellSnapshot,
@@ -76,7 +79,7 @@ function profile(id: string, name: string, host: string, httpPort: number): Sess
     autostart: false,
     enabled: true,
     engine: "Russh",
-    hops: [{ hop_id: `${id}-hop`, name, host: hostProfile }],
+    hops: [{ hop_id: `${id}-hop`, name, host: hostProfile, allow_kbd_interactive: false }],
     forward: {
       enabled: true,
       bind: "127.0.0.1",
@@ -206,6 +209,9 @@ function mockFilterTest(args?: Record<string, unknown>): FilterTestResult {
   }
   if (!target) {
     return { valid: false, allowed: null, reason: "enter an IP address or domain to test", rule_errors };
+  }
+  if (args?.blockPrivateNetworks && /^(127|10|192\.168)\./.test(target)) {
+    return { valid: true, allowed: false, reason: `preview: destination ${target} is private`, rule_errors };
   }
   if (rules.length === 0) {
     return { valid: true, allowed: true, reason: "no rules are set, so every destination is allowed", rule_errors };
@@ -360,10 +366,12 @@ function blankProxyFields(): Omit<Proxy, "id" | "name"> {
     autostart: false,
     source: "managed",
     listeners: { bind: "127.0.0.1", http_port: 3128, socks_port: 1080, max_connections: 4096 },
+    inbound_auth: null,
     network: { connect_timeout: 10, tcp_keepalive: 60, tcp_keepalive_interval: 10, tcp_keepalive_retries: 5 },
     profiles: [],
     routing: { default: "direct", resolve_dns: false, rules: [] },
     filter: "off",
+    block_private_networks: false,
     socks_block_web: false,
     mitm: null,
     logging: { level: "INFO", format: "text", http_access_log: null, socks_log: null },
@@ -412,6 +420,9 @@ const proxyB = withFilter(
   },
 );
 
+/** Linked files that wait for approval, by Proxy id. */
+const pendingTomls = new Map<string, PendingExternalToml>();
+
 function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapshot {
   const running = state.state === "running";
   return {
@@ -449,6 +460,7 @@ function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapsh
           }
         : {},
     referenced_tunnels: tunnelIdsOf(p),
+    pending_external_toml: pendingTomls.get(p.id) ?? null,
   };
 }
 
@@ -709,9 +721,20 @@ const fileStem = (path: unknown) =>
 const isCliFormat = (value: unknown): value is CliTomlFormat =>
   value === "rusty-conduit" || value === "rusty-conduit-ssh" || value === "rusty-conduit-switch";
 
+/** The preview has no dialogs, so each pick is a sample file whose token carries its name. */
+const MOCK_TOKEN = "preview-pick:";
+const pickedName = (args?: Record<string, unknown>) => String(args?.token ?? "").replace(MOCK_TOKEN, "");
+const pickedPath = (args?: Record<string, unknown>) => `/Users/preview/Documents/${pickedName(args)}`;
+
+function mockPick(args?: Record<string, unknown>): PickedFile {
+  const options = args?.options as PickOptions;
+  const displayName = options.defaultName ?? `sample.${options.filters?.[0]?.extensions[0] ?? "txt"}`;
+  return { token: MOCK_TOKEN + displayName, displayName };
+}
+
 function mockTomlFormat(args?: Record<string, unknown>): { format: CliTomlFormat; detected: boolean } {
   if (isCliFormat(args?.format)) return { format: args.format, detected: false };
-  return { format: /ssh/i.test(String(args?.path)) ? "rusty-conduit-ssh" : "rusty-conduit-switch", detected: true };
+  return { format: /ssh/i.test(pickedName(args)) ? "rusty-conduit-ssh" : "rusty-conduit-switch", detected: true };
 }
 
 function importedProxy(name: string): Proxy {
@@ -741,7 +764,7 @@ function dispatchU4(command: string, args?: Record<string, unknown>): unknown {
   switch (command) {
     case "preview_airswitch_import":
       return {
-        suggested_name: fileStem(args?.path),
+        suggested_name: fileStem(pickedName(args)),
         profile_count: SAMPLE_IMPORTED.length,
         rule_count: 1,
         extracted_password_count: 1,
@@ -752,7 +775,7 @@ function dispatchU4(command: string, args?: Record<string, unknown>): unknown {
       if (!vault.unlocked) throw new ApiError("vault_locked", "Unlock the vault to store imported passwords.");
       const target = args?.targetProxyId ? findProxy({ id: args.targetProxyId }).profile : null;
       const name = String(args?.proxyName ?? "").trim();
-      const fresh = importedProxy(name || fileStem(args?.path));
+      const fresh = importedProxy(name || fileStem(pickedName(args)));
       // Into a target: its profiles and routing are replaced; everything else stays.
       const merged = target
         ? { ...target, name: name || target.name, profiles: fresh.profiles, routing: fresh.routing }
@@ -825,13 +848,38 @@ function dispatchU4(command: string, args?: Record<string, unknown>): unknown {
       const notes = p.profiles.some((u) => u.password)
         ? ["Set the password_env variables before starting the CLI."]
         : [];
-      return { format, toml, notes, path: (args?.path as string | null) ?? null } satisfies TomlExportResult;
+      return { format, toml, notes, path: args?.token ? pickedPath(args) : null } satisfies TomlExportResult;
     }
     case "link_proxy_external_toml":
-      return setProxySource(args, {
-        external_toml: { path: String(args?.path), debounce_ms: Math.min(Math.max(Number(args?.debounceMs) || 500, 250), 10_000) },
+      // The sample file asks for a log file and a password variable, so it shows the approval.
+      pendingTomls.set(findProxy({ id: args?.proxyId }).profile.id, {
+        id: crypto.randomUUID(),
+        path: pickedPath(args),
+        changes: [
+          { setting: "http_access_log", value: "/var/log/rusty-conduit/access.log", upstream: null },
+          {
+            setting: "password_env",
+            value: "OFFICE_PROXY_PASSWORD",
+            upstream: { name: "office", kind: { type: "http" }, host: "192.0.2.90", port: 3128, username: "alice" },
+          },
+        ],
       });
+      return setProxySource(args, {
+        external_toml: { path: pickedPath(args), debounce_ms: Math.min(Math.max(Number(args?.debounceMs) || 500, 250), 10_000) },
+      });
+    case "approve_external_toml_changes":
+    case "dismiss_external_toml_changes": {
+      const view = findProxy({ id: args?.proxyId });
+      if (pendingTomls.get(view.profile.id)?.id !== args?.pendingId) {
+        throw new ApiError("invalid", "The linked file no longer asks for these changes.");
+      }
+      pendingTomls.delete(view.profile.id);
+      if (command === "approve_external_toml_changes") return saveProxy(view.profile, false);
+      view.snapshot = { ...view.snapshot, pending_external_toml: null };
+      return structuredClone(view.snapshot);
+    }
     case "unlink_proxy_external_toml":
+      pendingTomls.delete(String(args?.proxyId));
       return setProxySource(args, "managed");
     case "reload_proxy_external_toml": {
       const view = findProxy({ id: args?.proxyId });
@@ -1066,8 +1114,8 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       return pins.length !== before;
     }
     case "import_known_host": {
-      // The preview cannot read files; any non-empty path imports a demo key.
-      if (!String(args?.path ?? "").trim()) throw new ApiError("io", "cannot read : no such file");
+      // The preview cannot read files; any picked file imports a demo key.
+      if (!String(args?.token ?? "")) throw new ApiError("invalid", "choose the file again with Browse");
       const entry: HostKeyEntry = {
         key: { hop_id: String(args?.hopId), host: String(args?.host), port: Number(args?.port) },
         record: {
@@ -1235,10 +1283,13 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       return downloadLists([...listsInUse()]).then(mockBlockLists);
     case "check_openssh_binary":
       return mockOpensshCheck(args);
+    case "pick_open_file":
+    case "pick_save_file":
+      return mockPick(args);
     case "export_config": {
       const withSecrets = Boolean(args?.includeSecrets);
       return {
-        path: String(args?.path),
+        path: pickedPath(args),
         encrypted: args?.passphrase != null,
         with_secrets: withSecrets,
         host_count: hosts.length,
@@ -1278,6 +1329,11 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         known_hosts_added: 0,
         known_hosts_updated: 0,
         credentials_removed: 0,
+        settings_stripped: 2,
+        stripped_notices: [
+          'Tunnel "office": the extra ssh arguments ["-v"] were removed',
+          'Proxy "office": the HTTP access log "/var/log/office.log" was removed',
+        ],
       } satisfies ImportSummary;
 
     default: {

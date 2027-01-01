@@ -59,6 +59,19 @@ export function isLoopback(text: string): boolean {
   return text === "::1" || (isIpv4(text) && text.startsWith("127."));
 }
 
+/** The `password_secret_ref` of a client sign-in whose password is not saved yet. */
+export const NO_PASSWORD = "00000000-0000-0000-0000-000000000000";
+
+/** Why clients of a Proxy could not sign in with this value, or null. Mirrors the engine's `InboundAuth`. */
+export function credentialError(what: "user name" | "password", value: string): string | null {
+  const bytes = new TextEncoder().encode(value).length;
+  if (bytes === 0) return `Enter a ${what}.`;
+  if (bytes > 255) return `Use a ${what} of at most 255 bytes.`;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) return `The ${what} cannot contain control characters.`;
+  if (what === "user name" && value.includes(":")) return 'The user name cannot contain ":".';
+  return null;
+}
+
 export function hostErrors(host: HostProfile, prefix = ""): FieldErrors {
   const errors: FieldErrors = {};
   if (!host.host.trim()) errors[`${prefix}host`] = "Enter a host name or IP address.";
@@ -117,7 +130,9 @@ export function filterRuleError(raw: string): string | null {
 }
 
 /** Same list as `DENIED_SHORT_FLAGS` in `conduit-core`. Case-sensitive. */
-const DENIED_SHORT_FLAGS: readonly string[] = ["F", "J", "i", "O", "S", "A", "a", "W", "I", "E"];
+const DENIED_SHORT_FLAGS: readonly string[] = [
+  "F", "J", "i", "O", "S", "A", "a", "W", "I", "E", "p", "l", "L", "R", "D", "g", "X", "Y", "w",
+];
 
 /** Same list as `DENIED_OPTIONS` in `conduit-core`. Matched without regard to ASCII case. */
 const DENIED_OPTIONS: readonly string[] = [
@@ -147,6 +162,17 @@ const DENIED_OPTIONS: readonly string[] = [
   "HostName",
   "HostKeyAlias",
   "VerifyHostKeyDNS",
+  "User",
+  "Port",
+  "ForwardX11",
+  "ForwardX11Trusted",
+  "GatewayPorts",
+  "LocalForward",
+  "RemoteForward",
+  "DynamicForward",
+  "Tunnel",
+  "TunnelDevice",
+  "ClearAllForwardings",
 ];
 
 /** Same as `VALUE_FLAGS` in `conduit-core`: short flags that take the rest of their token. */
@@ -228,7 +254,7 @@ export interface ConfigLineArg {
 /**
  * Finds `Keyword value` or `Keyword=value` lines in the extra arguments. Each line is one
  * command-line argument, so these need `-o` in front. A value right after a flag that takes one
- * (`-o`, `-p`, ...) is left alone.
+ * (`-o`, `-c`, ...) is left alone.
  */
 export function configLineArgs(args: readonly string[]): ConfigLineArg[] {
   const found: ConfigLineArg[] = [];
@@ -349,16 +375,29 @@ function loggingErrors(errors: FieldErrors, logging: LoggingConfig): void {
   }
 }
 
+/** Whether `bin` can only name an ssh program. Mirrors `names_ssh` in `conduit-openssh`. */
+export function namesSsh(bin: string): boolean {
+  if (/^ssh(\.exe)?$/.test(bin) || /^\/(.*\/)?ssh(\.exe)?$/.test(bin)) return true;
+  // A Windows path, where letter case does not matter.
+  return /^([A-Za-z]:[\\/]|\\\\)(.*[\\/])?ssh(\.exe)?$/i.test(bin);
+}
+
 function opensshErrors(
   errors: FieldErrors,
   profile: { engine: SshEngine; openssh: OpenSshOptions },
 ): void {
   const { openssh } = profile;
-  if (profile.engine === "OpenSsh" && !openssh.ssh_bin.trim()) {
-    errors["openssh.ssh_bin"] = "Enter the ssh program to run.";
+  const bin = openssh.ssh_bin.trim();
+  if (!bin) {
+    if (profile.engine === "OpenSsh") errors["openssh.ssh_bin"] = "Enter the ssh program to run.";
+  } else if (!namesSsh(bin)) {
+    errors["openssh.ssh_bin"] = "Use ssh, or the full path of a program named ssh (ssh.exe on Windows).";
   }
   if (!isIpAddress(openssh.ssh_socks_bind)) {
     errors["openssh.ssh_socks_bind"] = "Use an IP address, such as 127.0.0.1.";
+  } else if (!isLoopback(openssh.ssh_socks_bind)) {
+    errors["openssh.ssh_socks_bind"] =
+      "Use a loopback address, such as 127.0.0.1. Other devices must not reach this listener: it has no filters.";
   }
   if (!isPort(openssh.ssh_socks_port, true)) {
     errors["openssh.ssh_socks_port"] = "Use a port from 0 to 65535. 0 picks a free port.";
@@ -583,6 +622,14 @@ export function proxyErrors(
   }
   if (!isWholeNumber(listeners.max_connections)) {
     errors["listeners.max_connections"] = "Use a whole number. 0 means unlimited.";
+  }
+
+  if (proxy.inbound_auth) {
+    const problem = credentialError("user name", proxy.inbound_auth.username);
+    if (problem) errors["listeners.auth_username"] = problem;
+    if (proxy.inbound_auth.password_secret_ref === NO_PASSWORD) {
+      errors["listeners.auth_password"] = "Save a password for clients to sign in with.";
+    }
   }
 
   if (proxy.mitm) mitmErrors(errors, proxy.mitm);

@@ -11,6 +11,7 @@ export function blankHost(): HostProfile {
 /** `hop_id` keys the host-key pin, so each hop gets its own and keeps it when moved. */
 export function newHop(): HopEntry {
   return {
+    allow_kbd_interactive: false,
     hop_id: crypto.randomUUID(),
     name: "",
     host: blankHost(),

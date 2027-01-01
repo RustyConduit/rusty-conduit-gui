@@ -6,6 +6,7 @@ import { authRefs, blankHost, hopBadge, hopRole, hopTitle, moved } from "./chain
 
 function hop(name: string, host: string, auth: AuthMethod[] = []): HopEntry {
   return {
+    allow_kbd_interactive: false,
     hop_id: `hop-${name || host}`,
     name,
     host: { ...blankHost(), host, user: "me", auth },

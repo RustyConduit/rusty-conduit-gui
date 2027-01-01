@@ -313,6 +313,15 @@ pub enum GlobalFilterConfig {
     },
 }
 
+/// The username and password a [`Proxy`]'s clients must present: HTTP Basic (`407`) or SOCKS5
+/// username/password. SOCKS4/4a clients are refused, because that protocol has no password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyInboundAuth {
+    pub username: String,
+    /// A `password` record in `vault.bin`. A Proxy whose record is missing does not start.
+    pub password_secret_ref: SecretRef,
+}
+
 /// Where an upstream proxy's password comes from. Never stored inline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -466,6 +475,9 @@ pub struct Proxy {
     pub source: SourceMode,
     #[serde(default)]
     pub listeners: ListenerConfig,
+    /// Credentials clients must present (`None` = anyone who reaches the listeners is served).
+    #[serde(default)]
+    pub inbound_auth: Option<ProxyInboundAuth>,
     #[serde(default)]
     pub network: NetworkConfig,
     #[serde(default)]
@@ -477,6 +489,10 @@ pub struct Proxy {
     /// Ids of the subscribed blocklists (see [`crate::BLOCK_LISTS`]), never URLs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_lists: Vec<String>,
+    /// Also block loopback, private, link-local, and CGNAT networks, as if they were block rules
+    /// of `filter`. The `allow` rules of `filter`, in any mode, are then exceptions.
+    #[serde(default)]
+    pub block_private_networks: bool,
     /// Block HTTP/HTTPS traffic over SOCKS4/4a/5 (works with or without MITM).
     #[serde(default)]
     pub socks_block_web: bool,
@@ -495,11 +511,13 @@ impl Default for Proxy {
             autostart: false,
             source: SourceMode::default(),
             listeners: ListenerConfig::default(),
+            inbound_auth: None,
             network: NetworkConfig::default(),
             profiles: Vec::new(),
             routing: RoutingTablesConfig::default(),
             filter: GlobalFilterConfig::default(),
             block_lists: Vec::new(),
+            block_private_networks: false,
             socks_block_web: false,
             mitm: None,
             logging: LoggingConfig::default(),
@@ -760,7 +778,29 @@ mod tests {
         assert!(!proxy.routing.resolve_dns);
         assert_eq!(proxy.filter, GlobalFilterConfig::Off);
         assert!(proxy.mitm.is_none());
+        assert_eq!(proxy.inbound_auth, None);
+        assert!(!proxy.block_private_networks);
         assert_eq!(proxy, Proxy { name: "main".into(), ..Proxy::default() });
+    }
+
+    #[test]
+    fn proxy_inbound_auth_round_trips_as_a_vault_reference() {
+        let secret = SecretRef::new();
+        let proxy = Proxy {
+            name: "main".into(),
+            inbound_auth: Some(ProxyInboundAuth {
+                username: "alice".into(),
+                password_secret_ref: secret.clone(),
+            }),
+            block_private_networks: true,
+            ..Proxy::default()
+        };
+        assert_eq!(round_trip(&proxy), proxy);
+        let value = serde_json::to_value(&proxy).unwrap();
+        assert_eq!(
+            value["inbound_auth"],
+            json!({ "username": "alice", "password_secret_ref": secret.to_string() })
+        );
     }
 
     #[test]

@@ -90,7 +90,42 @@ pub fn version_note(major: u32, minor: u32, is_windows: bool) -> Option<String> 
     })
 }
 
-/// Runs `<ssh_bin> -V` and reports whether the binary can be used.
+/// Whether `ssh_bin` can only name an `ssh` program: `ssh` or `ssh.exe` itself, or an absolute
+/// path to a file with that name (in any letter case on Windows). Does not look at the file.
+fn names_ssh(ssh_bin: &str) -> bool {
+    let is_ssh = |name: &str| {
+        ["ssh", "ssh.exe"].iter().any(|ssh| {
+            if cfg!(windows) { name.eq_ignore_ascii_case(ssh) } else { name == *ssh }
+        })
+    };
+    let path = Path::new(ssh_bin);
+    is_ssh(ssh_bin)
+        || path.is_absolute() && path.file_name().and_then(|n| n.to_str()).is_some_and(is_ssh)
+}
+
+fn not_ssh(ssh_bin: &str) -> String {
+    format!(
+        "{ssh_bin:?} cannot be used as the ssh program. Use \"ssh\", or the full path of a \
+         program named ssh{}.",
+        if cfg!(windows) { " or ssh.exe" } else { "" }
+    )
+}
+
+/// Refuses a program that is not `ssh`: only `ssh`, `ssh.exe`, or the absolute path of an existing
+/// regular file with one of these names. The error is guidance to show the user.
+pub fn validate_ssh_bin(ssh_bin: &str) -> Result<(), String> {
+    if !names_ssh(ssh_bin) {
+        return Err(not_ssh(ssh_bin));
+    }
+    let path = Path::new(ssh_bin);
+    if path.is_absolute() && !path.is_file() {
+        return Err(format!("OpenSSH binary {ssh_bin:?} was not found."));
+    }
+    Ok(())
+}
+
+/// Runs `<ssh_bin> -V` and reports whether the binary can be used. A program that is not named
+/// `ssh` (see [`validate_ssh_bin`]) is reported as unsupported without running it.
 pub fn check_openssh_binary(ssh_bin: &str) -> OpenSshBinaryInfo {
     let mut info = OpenSshBinaryInfo {
         requested: ssh_bin.to_string(),
@@ -102,6 +137,10 @@ pub fn check_openssh_binary(ssh_bin: &str) -> OpenSshBinaryInfo {
         message: String::new(),
         note: None,
     };
+    if !names_ssh(ssh_bin) {
+        info.message = not_ssh(ssh_bin);
+        return info;
+    }
     let Some(path) = resolve(ssh_bin) else {
         info.message = format!("OpenSSH binary {ssh_bin:?} was not found.");
         return info;
@@ -302,17 +341,45 @@ mod tests {
 
     #[test]
     fn missing_binary_is_reported() {
-        let info = check_openssh_binary("/nonexistent/conduit/ssh");
+        // A path that is absolute on every platform: on Windows, "/ssh" has no drive.
+        let dir = crate::runtime_dir::RuntimeDir::create().unwrap();
+        let info = check_openssh_binary(dir.path().join("ssh").to_str().unwrap());
         assert!(!info.supported);
         assert_eq!(info.resolved_path, None);
-        assert!(info.message.contains("not found"));
+        assert!(info.message.contains("not found"), "{info:?}");
     }
 
     #[cfg(unix)]
     #[test]
     fn binary_that_is_not_openssh_is_unsupported() {
-        let info = check_openssh_binary("/bin/true");
-        assert!(!info.supported);
+        let dir = crate::runtime_dir::RuntimeDir::create().unwrap();
+        let path = dir.path().join("ssh");
+        write_test_script(&path, "exit 0");
+        let info = check_openssh_binary(path.to_str().unwrap());
+        assert!(!info.supported && info.resolved_path.is_some(), "{info:?}");
         assert_eq!(info.major, None);
+    }
+
+    #[test]
+    fn only_programs_named_ssh_are_accepted() {
+        let dir = crate::runtime_dir::RuntimeDir::create().unwrap();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        for name in ["ssh", "ssh.exe", "sshd", "sh"] {
+            std::fs::write(path(name), "").unwrap();
+        }
+        std::fs::create_dir(path("sub")).unwrap();
+        std::fs::create_dir(path("sub/ssh")).unwrap();
+        for bin in ["ssh", "ssh.exe", &path("ssh"), &path("ssh.exe")] {
+            assert_eq!(validate_ssh_bin(bin), Ok(()), "{bin}");
+        }
+        for bin in [
+            "", " ", "sh", "/bin/sh", "python3", "curl", "cmd.exe", "ssh ", "./ssh", "bin/ssh",
+            "../ssh", "ssh/", "~/bin/ssh", &path("sshd"), &path("sh"), &path("sub/ssh"),
+            "/nonexistent/conduit/ssh",
+        ] {
+            assert!(validate_ssh_bin(bin).is_err(), "{bin}");
+            assert!(!check_openssh_binary(bin).supported, "{bin}");
+        }
+        assert_eq!(validate_ssh_bin("SSH").is_ok(), cfg!(windows));
     }
 }

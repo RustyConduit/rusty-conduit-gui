@@ -19,7 +19,7 @@ use rusty_conduit_engine::mitm::{MitmOptions, UpstreamTlsVerification};
 use rusty_conduit_engine::net::KeepaliveSettings;
 use rusty_conduit_engine::routing::{ProfileConfig, ProfileType, RoutingInput};
 use rusty_conduit_engine::server::ServerOptions;
-use rusty_conduit_engine::filter::HostFilter;
+use rusty_conduit_engine::filter::{private_network_rules, HostFilter};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -291,6 +291,26 @@ pub fn global_filter(filter: &GlobalFilterConfig) -> Result<Option<HostFilter>, 
     })
 }
 
+/// A Proxy's [`GlobalFilterConfig`], plus the private networks as block rules when
+/// `block_private_networks` is on. As in the CLIs' `--block-private`, those turn the `allow`
+/// rules of any mode into exceptions: an allowlist then no longer denies public destinations.
+pub fn proxy_filter(proxy: &Proxy) -> Result<Option<HostFilter>, MappingError> {
+    if !proxy.block_private_networks {
+        return global_filter(&proxy.filter);
+    }
+    let none: &[String] = &[];
+    let (allow, block) = match &proxy.filter {
+        GlobalFilterConfig::Off => (none, none),
+        GlobalFilterConfig::Allow(allow) => (allow.as_slice(), none),
+        GlobalFilterConfig::Block(block) => (none, block.as_slice()),
+        GlobalFilterConfig::BlockExcept { block, allow } => (allow.as_slice(), block.as_slice()),
+    };
+    let allow = parse_rules("filter_allow", allow)?;
+    let mut block = parse_rules("filter_block", block)?;
+    block.extend(private_network_rules());
+    Ok(HostFilter::from_lists(allow, block))
+}
+
 /// A Proxy's view of the shared blocklists, or `None` when it uses none.
 ///
 /// The `allow` rules of a [`GlobalFilterConfig::BlockExcept`] filter are exceptions to the lists
@@ -388,7 +408,7 @@ pub(crate) fn build_routing_input(
         let mut routing_input = RoutingInput::default();
         routing_input.profiles = profiles;
         routing_input.routing = proxy.routing.clone();
-        routing_input.filter = global_filter(&proxy.filter)?;
+        routing_input.filter = proxy_filter(proxy)?;
         routing_input.mitm_enabled = proxy.mitm.is_some();
         routing_input.listeners = listeners;
         routing_input.keepalive = proxy_keepalive(proxy);
@@ -424,6 +444,7 @@ mod tests {
 
     fn hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "t".into(),
             name: "t".into(),
             host: HostProfile { host: "10.0.0.1".into(), user: "root".into(), ..Default::default() },
@@ -754,6 +775,32 @@ mod tests {
         assert!(Arc::ptr_eq(a.lists(), b.lists()));
         assert!(a.check_host("ads.example").is_err() && a.check_host("social.example").is_ok());
         assert!(b.check_host("ads.example").is_ok() && b.check_host("social.example").is_err());
+    }
+
+    #[test]
+    fn block_private_networks_adds_block_rules_to_every_mode() {
+        let rules = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        // (filter, private host, allowed private host, public host)
+        let cases = [
+            (GlobalFilterConfig::Off, [false, false, true]),
+            (GlobalFilterConfig::Block(rules(&["ads.example"])), [false, false, true]),
+            (
+                GlobalFilterConfig::BlockExcept { block: Vec::new(), allow: rules(&["10.0.0.5"]) },
+                [false, true, true],
+            ),
+            (GlobalFilterConfig::Allow(rules(&["10.0.0.5"])), [false, true, true]),
+        ];
+        for (filter, expected) in cases {
+            let mut proxy = Proxy { filter, block_private_networks: true, ..Proxy::default() };
+            let input = proxy_to_routing_input(&proxy, &BTreeMap::new(), &[]).unwrap();
+            let active = input.filter.expect("the preset is a filter");
+            let allowed =
+                ["192.168.1.1", "10.0.0.5", "example.com"].map(|h| active.check_host(h).is_ok());
+            assert_eq!(allowed, expected, "{:?}", proxy.filter);
+
+            proxy.block_private_networks = false;
+            assert_eq!(proxy_filter(&proxy).unwrap(), global_filter(&proxy.filter).unwrap());
+        }
     }
 
     #[test]

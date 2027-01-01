@@ -10,6 +10,7 @@ use conduit_core::{
     proxy_referenced_tunnels, validate_tunnel, AppConfig, AuthMethod, HopEntry, HostKeyEntry,
     HostKeyLookup, Tunnel, TunnelId, TunnelStartMode,
 };
+use conduit_openssh::validate_ssh_bin;
 use conduit_runtime::{HostKeyPrompt, LogLine, ProxyError, TunnelSnapshot};
 use conduit_ssh::{
     test_chain, ChainOptions, ChannelPolicy, HopAuth, HopSpec, HopStatus, HostKeyVerifier, SshError,
@@ -194,6 +195,10 @@ impl AppController {
             return Err(AppError::Invalid(format!("duplicate hop id {:?}", hop.hop_id)));
         }
         validate_tunnel(&tunnel)?;
+        tunnel.openssh.ssh_bin = tunnel.openssh.ssh_bin.trim().to_owned();
+        if !tunnel.openssh.ssh_bin.is_empty() {
+            validate_ssh_bin(&tunnel.openssh.ssh_bin).map_err(AppError::Invalid)?;
+        }
 
         let records = self.record_ids_v2();
         let saved = tunnel.clone();

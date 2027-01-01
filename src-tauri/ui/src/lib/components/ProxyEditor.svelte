@@ -494,6 +494,8 @@
             visible: activeTab === FILTER_TAB,
             running: isRunning,
             onAllow: allowSite,
+            blockPrivate: proxy.block_private_networks,
+            onBlockPrivate: (block_private_networks) => store.updateProxyDraft((p) => ({ ...p, block_private_networks })),
           }}
         />
       </div>

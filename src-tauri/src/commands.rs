@@ -4,7 +4,6 @@
 //! key-derivation, and network work stays off the UI thread.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use conduit_core::{
@@ -34,12 +33,17 @@ use crate::controller::{
     run_blocking, AppController, AppError, RuntimeSnapshots, SecretInput, SecretMeta,
     StateSummary, VaultStatus,
 };
+use crate::file_dialog::{
+    DialogOptions, DialogPathRegistry, FileDialogHandle, PathAccess, PickedFile,
+};
 use crate::platform;
 use crate::tray_bridge::quit_app;
 use crate::window::{CloseChoice, ShellSnapshot, ShellState, MAIN_WINDOW};
 
 type Ctl<'a> = State<'a, AppController>;
 type CmdResult<T> = Result<T, AppError>;
+/// The files picked in a native dialog. Commands that read or write a file take a token from it.
+type Picks<'a> = State<'a, DialogPathRegistry>;
 
 /// Runs a synchronous controller method on the blocking pool.
 async fn blocking<T: Send + 'static>(
@@ -248,19 +252,18 @@ pub async fn reset_host_key(c: Ctl<'_>, hop_id: String, host: String, port: u16)
     blocking(&c, move |c| c.reset_host_key(&hop_id, &host, port)).await
 }
 
-/// Pins a hop's host key from a `known_hosts` file at a path the user typed. Never a default path.
+/// Pins a hop's host key from a `known_hosts` file the user picked. Never a default path.
 #[tauri::command]
 pub async fn import_known_host(
     c: Ctl<'_>,
+    picks: Picks<'_>,
     hop_id: String,
     host: String,
     port: u16,
-    path: String,
+    token: String,
 ) -> CmdResult<conduit_core::HostKeyEntry> {
-    blocking(&c, move |c| {
-        c.import_known_host_from_file(&hop_id, &host, port, std::path::Path::new(&path))
-    })
-    .await
+    let path = picks.resolve(&token, PathAccess::Open)?;
+    blocking(&c, move |c| c.import_known_host_from_file(&hop_id, &host, port, &path)).await
 }
 
 // Tunnel-editor helpers.
@@ -283,11 +286,13 @@ pub async fn test_filter_rules(
     rules: Vec<String>,
     allow_rules: Option<Vec<String>>,
     block_lists: Option<Vec<String>>,
+    block_private_networks: Option<bool>,
     target: String,
 ) -> CmdResult<FilterTestResult> {
     blocking(&c, move |c| {
         let block_lists = block_lists.unwrap_or_default();
-        c.test_filter(mode, &rules, allow_rules.as_deref(), &block_lists, &target)
+        let block_private = block_private_networks.unwrap_or_default();
+        c.test_filter(mode, &rules, allow_rules.as_deref(), &block_lists, block_private, &target)
     })
     .await
 }
@@ -340,7 +345,7 @@ pub async fn list_proxies(c: Ctl<'_>) -> CmdResult<Vec<ProxyView>> {
 
 #[tauri::command]
 pub async fn upsert_proxy(c: Ctl<'_>, profile: Proxy) -> CmdResult<ProxySaveResult> {
-    c.upsert_proxy(profile).await
+    c.upsert_proxy_from_page(profile).await
 }
 
 #[tauri::command]
@@ -548,25 +553,60 @@ pub async fn stop_all_v2(c: Ctl<'_>) -> CmdResult<()> {
     Ok(())
 }
 
-// Config export and import.
+// Native file dialogs.
+
+/// Asks the user for one existing file. `null` when cancelled.
+#[tauri::command]
+pub async fn pick_open_file<R: Runtime>(
+    app: AppHandle<R>,
+    options: DialogOptions,
+) -> CmdResult<Option<PickedFile>> {
+    pick_file(app, PathAccess::Open, options).await
+}
+
+/// Asks the user where to save a file. `null` when cancelled.
+#[tauri::command]
+pub async fn pick_save_file<R: Runtime>(
+    app: AppHandle<R>,
+    options: DialogOptions,
+) -> CmdResult<Option<PickedFile>> {
+    pick_file(app, PathAccess::Save, options).await
+}
+
+async fn pick_file<R: Runtime>(
+    app: AppHandle<R>,
+    access: PathAccess,
+    options: DialogOptions,
+) -> CmdResult<Option<PickedFile>> {
+    run_blocking(move || {
+        app.state::<FileDialogHandle>().pick(&app.state::<DialogPathRegistry>(), access, options)
+    })
+    .await
+}
+
+// Config export and import. `token` names a file picked with the commands above.
 
 #[tauri::command]
 pub async fn export_config(
     c: Ctl<'_>,
-    path: PathBuf,
+    picks: Picks<'_>,
+    token: String,
     include_secrets: Option<bool>,
     passphrase: Option<SecretInput>,
 ) -> CmdResult<ExportSummary> {
+    let path = picks.resolve(&token, PathAccess::Save)?;
     blocking(&c, move |c| c.export_config(&path, include_secrets.unwrap_or(false), passphrase)).await
 }
 
 #[tauri::command]
 pub async fn import_config(
     c: Ctl<'_>,
-    path: PathBuf,
+    picks: Picks<'_>,
+    token: String,
     passphrase: Option<SecretInput>,
     replace_existing: Option<bool>,
 ) -> CmdResult<ImportSummary> {
+    let path = picks.resolve(&token, PathAccess::Open)?;
     blocking(&c, move |c| c.import_config(&path, passphrase, replace_existing.unwrap_or(false))).await
 }
 
@@ -574,7 +614,12 @@ pub async fn import_config(
 
 /// What an AirSwitch / ZeroOmega / SwitchyOmega `.bak` would import.
 #[tauri::command]
-pub async fn preview_airswitch_import(c: Ctl<'_>, path: PathBuf) -> CmdResult<AirSwitchPreview> {
+pub async fn preview_airswitch_import(
+    c: Ctl<'_>,
+    picks: Picks<'_>,
+    token: String,
+) -> CmdResult<AirSwitchPreview> {
+    let path = picks.resolve(&token, PathAccess::Open)?;
     blocking(&c, move |c| c.preview_airswitch_import(&path)).await
 }
 
@@ -583,10 +628,12 @@ pub async fn preview_airswitch_import(c: Ctl<'_>, path: PathBuf) -> CmdResult<Ai
 #[tauri::command]
 pub async fn commit_airswitch_import(
     c: Ctl<'_>,
-    path: PathBuf,
+    picks: Picks<'_>,
+    token: String,
     proxy_name: Option<String>,
     target_proxy_id: Option<ProxyId>,
 ) -> CmdResult<AirSwitchCommitResult> {
+    let path = picks.resolve(&token, PathAccess::Open)?;
     c.commit_airswitch_import(path, proxy_name, target_proxy_id).await
 }
 
@@ -594,40 +641,48 @@ pub async fn commit_airswitch_import(
 #[tauri::command]
 pub async fn preview_toml_import(
     c: Ctl<'_>,
-    path: PathBuf,
+    picks: Picks<'_>,
+    token: String,
     format: Option<CliTomlFormat>,
 ) -> CmdResult<TomlImportPreview> {
+    let path = picks.resolve(&token, PathAccess::Open)?;
     blocking(&c, move |c| c.preview_toml_import(&path, format)).await
 }
 
 #[tauri::command]
 pub async fn commit_toml_import(
     c: Ctl<'_>,
-    path: PathBuf,
+    picks: Picks<'_>,
+    token: String,
     format: Option<CliTomlFormat>,
     name: Option<String>,
 ) -> CmdResult<TomlImportCommitResult> {
+    let path = picks.resolve(&token, PathAccess::Open)?;
     c.commit_toml_import(path, format, name).await
 }
 
-/// Exports a Proxy as a CLI `config.toml`, written owner-only when `path` is given.
+/// Exports a Proxy as a CLI `config.toml`, written owner-only when `token` is given.
 #[tauri::command]
 pub async fn export_proxy_toml(
     c: Ctl<'_>,
+    picks: Picks<'_>,
     proxy_id: ProxyId,
     format: CliTomlFormat,
-    path: Option<PathBuf>,
+    token: Option<String>,
 ) -> CmdResult<TomlExportResult> {
+    let path = token.map(|token| picks.resolve(&token, PathAccess::Save)).transpose()?;
     blocking(&c, move |c| c.export_proxy_toml(proxy_id, format, path)).await
 }
 
 #[tauri::command]
 pub async fn link_proxy_external_toml(
     c: Ctl<'_>,
+    picks: Picks<'_>,
     proxy_id: ProxyId,
-    path: PathBuf,
+    token: String,
     debounce_ms: u64,
 ) -> CmdResult<ProxySaveResult> {
+    let path = picks.resolve(&token, PathAccess::Open)?;
     c.link_proxy_external_toml(proxy_id, path, debounce_ms).await
 }
 
@@ -639,6 +694,26 @@ pub async fn unlink_proxy_external_toml(c: Ctl<'_>, proxy_id: ProxyId) -> CmdRes
 #[tauri::command]
 pub async fn reload_proxy_external_toml(c: Ctl<'_>, proxy_id: ProxyId) -> CmdResult<ProxySaveResult> {
     c.reload_proxy_external_toml(proxy_id).await
+}
+
+/// Applies a linked file that waits for approval. `pending_id` names the changes the user saw.
+#[tauri::command]
+pub async fn approve_external_toml_changes(
+    c: Ctl<'_>,
+    proxy_id: ProxyId,
+    pending_id: Uuid,
+) -> CmdResult<ProxySaveResult> {
+    c.approve_external_toml_changes(proxy_id, pending_id).await
+}
+
+/// Keeps the Proxy as it is instead of applying a linked file that waits for approval.
+#[tauri::command]
+pub async fn dismiss_external_toml_changes(
+    c: Ctl<'_>,
+    proxy_id: ProxyId,
+    pending_id: Uuid,
+) -> CmdResult<ProxySnapshot> {
+    c.dismiss_external_toml_changes(proxy_id, pending_id)
 }
 
 // Desktop shell.
@@ -803,6 +878,8 @@ macro_rules! ipc_handler {
             $crate::commands::get_routed_hosts,
             $crate::commands::clear_routed_hosts,
             $crate::commands::check_openssh_binary,
+            $crate::commands::pick_open_file,
+            $crate::commands::pick_save_file,
             $crate::commands::export_config,
             $crate::commands::import_config,
             $crate::commands::preview_airswitch_import,
@@ -813,6 +890,8 @@ macro_rules! ipc_handler {
             $crate::commands::link_proxy_external_toml,
             $crate::commands::unlink_proxy_external_toml,
             $crate::commands::reload_proxy_external_toml,
+            $crate::commands::approve_external_toml_changes,
+            $crate::commands::dismiss_external_toml_changes,
             $crate::commands::get_autostart,
             $crate::commands::set_autostart,
             $crate::commands::shell_ready,
@@ -838,6 +917,7 @@ mod tests {
 
     use super::*;
     use crate::controller::test_support::{test_options, TempDir, LISTED_HOST};
+    use crate::file_dialog::FileDialogs;
 
     const MASTER: &str = "Canary-Master-Password-91c2";
     const NEW_MASTER: &str = "Canary-New-Master-Password-5b3e";
@@ -861,7 +941,7 @@ mod tests {
         "reset_host_key", "import_known_host", "check_port_conflicts", "test_filter_rules",
         "list_block_lists", "refresh_block_lists", "get_blocked_hosts", "clear_blocked_hosts",
         "get_routed_hosts", "clear_routed_hosts",
-        "check_openssh_binary", "export_config", "import_config",
+        "check_openssh_binary", "pick_open_file", "pick_save_file", "export_config", "import_config",
         "get_autostart", "set_autostart", "shell_ready", "resolve_close",
     ];
 
@@ -884,6 +964,7 @@ mod tests {
         "preview_airswitch_import", "commit_airswitch_import", "preview_toml_import",
         "commit_toml_import", "export_proxy_toml", "link_proxy_external_toml",
         "unlink_proxy_external_toml", "reload_proxy_external_toml",
+        "approve_external_toml_changes", "dismiss_external_toml_changes",
     ];
 
     /// Keeps autostart in memory, so tests never touch the real login items.
@@ -901,10 +982,21 @@ mod tests {
         }
     }
 
+    /// Answers every dialog with the path set last, as a user would pick it. Empty is Cancel.
+    #[derive(Clone, Default)]
+    struct FakeDialogs(Arc<std::sync::Mutex<Option<std::path::PathBuf>>>);
+
+    impl FileDialogs for FakeDialogs {
+        fn pick(&self, _: PathAccess, _: DialogOptions) -> Result<Option<std::path::PathBuf>, String> {
+            Ok(self.0.lock().unwrap().take())
+        }
+    }
+
     /// Drives commands through Tauri's real IPC dispatch and records every response.
     struct Ipc {
         window: WebviewWindow<MockRuntime>,
         _app: tauri::App<MockRuntime>,
+        dialogs: FakeDialogs,
         transcript: Vec<String>,
         called: BTreeSet<String>,
         results: Vec<(String, Value)>,
@@ -913,7 +1005,10 @@ mod tests {
     impl Ipc {
         fn new(dir: &TempDir) -> Self {
             let controller = AppController::open(dir.path(), test_options()).unwrap();
+            let dialogs = FakeDialogs::default();
             let app = mock_builder()
+                .manage(DialogPathRegistry::default())
+                .manage(FileDialogHandle::new(dialogs.clone()))
                 .manage(controller)
                 .manage(ShellState::default())
                 .manage(AutostartHandle::new(MemoryAutostart::default()))
@@ -926,6 +1021,7 @@ mod tests {
             Self {
                 window,
                 _app: app,
+                dialogs,
                 transcript: Vec::new(),
                 called: BTreeSet::new(),
                 results: Vec::new(),
@@ -960,6 +1056,17 @@ mod tests {
                 Ok(value) | Err(value) => value.to_string(),
             });
             response
+        }
+
+        /// Picks `path` in a dialog (`pick_open_file` or `pick_save_file`) and returns its token.
+        fn pick(&mut self, cmd: &str, path: impl Into<std::path::PathBuf>) -> Value {
+            let path = path.into();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            *self.dialogs.0.lock().unwrap() = Some(path);
+            let picked = self.ok(cmd, json!({ "options": { "title": "Pick" } }));
+            assert_eq!(picked["displayName"], name);
+            assert_eq!(picked.as_object().unwrap().len(), 2, "only a token and a name: {picked}");
+            picked["token"].clone()
         }
 
         fn ok(&mut self, cmd: &str, body: Value) -> Value {
@@ -1171,14 +1278,15 @@ mod tests {
             "[x]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIMAKvbC1OkNvrNiAjJ6wli5nNQS5707OnbcrowxpV2Q\n",
         )
         .unwrap();
+        let known = ipc.pick("pick_open_file", &user_known_hosts);
         let imported = ipc.ok(
             "import_known_host",
-            json!({ "hopId": "h", "host": "x", "port": 2222, "path": user_known_hosts }),
+            json!({ "hopId": "h", "host": "x", "port": 2222, "token": known }),
         );
         assert_eq!(imported["record"]["fingerprint_sha256"], "SHA256:9I6JDw93SZWDRe51mShFze57vAaKMdUWr3LkP0+FEEM");
         assert_eq!(ipc.ok("list_host_key_pins", json!({})).as_array().unwrap().len(), 1);
         assert_eq!(
-            ipc.err("import_known_host", json!({ "hopId": "h", "host": "y", "port": 22, "path": user_known_hosts }))["code"],
+            ipc.err("import_known_host", json!({ "hopId": "h", "host": "y", "port": 22, "token": known }))["code"],
             "not_found"
         );
         assert_eq!(ipc.ok("reset_host_key", json!({ "hopId": "h", "host": "x", "port": 2222 })), true);
@@ -1297,7 +1405,7 @@ mod tests {
         // The default program may or may not be installed, so only its name is asserted.
         assert_eq!(ipc.ok("check_openssh_binary", json!({}))["requested"], "ssh");
         assert_eq!(ipc.ok("check_openssh_binary", json!({ "sshBin": "  " }))["requested"], "ssh");
-        let missing_bin = dir.path().join("no-such-ssh");
+        let missing_bin = dir.path().join("ssh");
         let missing = ipc.ok("check_openssh_binary", json!({ "sshBin": missing_bin }));
         assert_eq!(missing["supported"], false);
         assert_eq!(missing["resolved_path"], Value::Null);
@@ -1305,28 +1413,30 @@ mod tests {
 
         // Config export and import, in both forms.
         let plain_export = dir.path().join("config-plain.json");
-        let plain_path = plain_export.to_str().unwrap();
-        let plain = ipc.ok("export_config", json!({ "path": plain_path }));
+        let plain_save = ipc.pick("pick_save_file", &plain_export);
+        let plain = ipc.ok("export_config", json!({ "token": plain_save }));
+        let plain_open = ipc.pick("pick_open_file", &plain_export);
         assert_eq!((plain["encrypted"].clone(), plain["secret_count"].clone()), (json!(false), json!(0)));
-        let replaced = ipc.ok("import_config", json!({ "path": plain_path, "replaceExisting": true }));
+        let replaced = ipc.ok("import_config", json!({ "token": plain_open, "replaceExisting": true }));
         assert_eq!(replaced["tunnels_updated"], 1);
         assert_eq!(replaced["credentials_removed"], 0);
 
         let bundle_export = dir.path().join("config-bundle.json");
-        let bundle_path = bundle_export.to_str().unwrap();
-        ipc.err("export_config", json!({ "path": bundle_path, "includeSecrets": true }));
+        let bundle_save = ipc.pick("pick_save_file", &bundle_export);
+        let bundle_open = ipc.pick("pick_open_file", &bundle_export);
+        ipc.err("export_config", json!({ "token": bundle_save, "includeSecrets": true }));
         let sealed = ipc.ok(
             "export_config",
-            json!({ "path": bundle_path, "includeSecrets": true, "passphrase": BACKUP_PASS }),
+            json!({ "token": bundle_save, "includeSecrets": true, "passphrase": BACKUP_PASS }),
         );
         assert_eq!(sealed["encrypted"], true);
         assert_eq!(sealed["missing_secrets"], 0);
         assert_eq!(sealed["secret_count"], 5, "three keys, one password, one MITM CA");
         assert_eq!(
-            ipc.err("import_config", json!({ "path": bundle_path, "passphrase": PASSWORD }))["code"],
+            ipc.err("import_config", json!({ "token": bundle_open, "passphrase": PASSWORD }))["code"],
             "unlock_failed"
         );
-        let restored = ipc.ok("import_config", json!({ "path": bundle_path, "passphrase": BACKUP_PASS }));
+        let restored = ipc.ok("import_config", json!({ "token": bundle_open, "passphrase": BACKUP_PASS }));
         assert_eq!(restored["tunnels_skipped"], 1);
         assert_eq!((restored["keys_added"].clone(), restored["secrets_added"].clone()), (json!(0), json!(0)));
         assert_eq!(restored["cas_added"], 0);
@@ -1552,28 +1662,33 @@ mod tests {
         )
         .unwrap();
 
+        let (bak_path, toml_path) = (bak, toml);
+        let bak = ipc.pick("pick_open_file", &bak_path);
+        let toml = ipc.pick("pick_open_file", &toml_path);
+
         // AirSwitch: preview needs no vault; commit needs it unlocked.
-        let preview = ipc.ok("preview_airswitch_import", json!({ "path": bak }));
+        let preview = ipc.ok("preview_airswitch_import", json!({ "token": bak }));
         assert_eq!(preview["extracted_password_count"], 1);
-        assert_eq!(ipc.err("commit_airswitch_import", json!({ "path": bak }))["code"], "vault_locked");
+        assert_eq!(ipc.err("commit_airswitch_import", json!({ "token": bak }))["code"], "vault_locked");
         ipc.ok("create_vault", json!({ "password": MASTER, "useKeyring": false }));
-        let air = ipc.ok("commit_airswitch_import", json!({ "path": bak, "proxyName": "air" }));
+        let air = ipc.ok("commit_airswitch_import", json!({ "token": bak, "proxyName": "air" }));
         assert_eq!(air["stored_passwords"], 1);
         assert_eq!(air["proxy"]["name"], "air");
 
         // CLI config.toml.
-        let preview = ipc.ok("preview_toml_import", json!({ "path": toml }));
+        let preview = ipc.ok("preview_toml_import", json!({ "token": toml }));
         assert_eq!(preview["format"], "rusty-conduit-switch");
         let imported = ipc.ok(
             "commit_toml_import",
-            json!({ "path": toml, "format": "rusty-conduit-switch", "name": "switchy" }),
+            json!({ "token": toml, "format": "rusty-conduit-switch", "name": "switchy" }),
         );
         assert_eq!(imported["stored_passwords"], 1);
         let proxy_id = imported["proxy"]["id"].clone();
         let out = files.path().join("export.toml");
+        let out_token = ipc.pick("pick_save_file", &out);
         let export = ipc.ok(
             "export_proxy_toml",
-            json!({ "proxyId": proxy_id, "format": "rusty-conduit-switch", "path": out }),
+            json!({ "proxyId": proxy_id, "format": "rusty-conduit-switch", "token": out_token }),
         );
         assert!(export["toml"].as_str().unwrap().contains("password_env"));
         ipc.err("export_proxy_toml", json!({ "proxyId": proxy_id, "format": "warp" }));
@@ -1581,10 +1696,46 @@ mod tests {
         // External TOML link mode.
         let linked = ipc.ok(
             "link_proxy_external_toml",
-            json!({ "proxyId": proxy_id, "path": toml, "debounceMs": 500 }),
+            json!({ "proxyId": proxy_id, "token": toml, "debounceMs": 500 }),
         );
         assert_eq!(linked["profile"]["source"]["external_toml"]["debounce_ms"], 500);
         ipc.ok("reload_proxy_external_toml", json!({ "proxyId": proxy_id }));
+
+        // A log path or password source that the file adds waits for an explicit answer.
+        let wants = |variable: &str| {
+            format!(
+                "bind = \"127.0.0.1\"\nhttp_port = {port}\nsocks_port = 0\n\n[logging]\n\
+                 http_access_log = \"chosen.log\"\n\n[profiles.corp]\ntype = \"http\"\n\
+                 host = \"10.0.0.2\"\nport = 3128\npassword_env = \"{variable}\"\n\n\
+                 [routing]\ndefault = \"direct\"\n"
+            )
+        };
+        std::fs::write(&toml_path, wants("PATH")).unwrap();
+        let held = ipc.ok("reload_proxy_external_toml", json!({ "proxyId": proxy_id }));
+        assert_eq!(held["profile"], linked["profile"], "nothing is applied before approval");
+        let pending = held["snapshot"]["pending_external_toml"].clone();
+        assert_eq!(pending["changes"][0]["setting"], "http_access_log");
+        assert_eq!(pending["changes"][1]["setting"], "password_env");
+        assert_eq!(pending["changes"][1]["value"], "PATH");
+        assert_eq!(pending["changes"][1]["upstream"]["host"], "10.0.0.2");
+        let listed = ipc.ok("list_proxies", json!({}));
+        assert!(listed.as_array().unwrap().iter().any(|p| p["snapshot"]["pending_external_toml"] == pending));
+        for cmd in ["approve_external_toml_changes", "dismiss_external_toml_changes"] {
+            let error = ipc.err(cmd, json!({ "proxyId": proxy_id, "pendingId": Uuid::new_v4() }));
+            assert_eq!(error["code"], "invalid", "{cmd}");
+        }
+        let answer = json!({ "proxyId": proxy_id, "pendingId": pending["id"] });
+        let approved = ipc.ok("approve_external_toml_changes", answer);
+        assert_eq!(approved["snapshot"]["pending_external_toml"], Value::Null);
+        assert_eq!(approved["profile"]["logging"]["http_access_log"], "chosen.log");
+        assert_eq!(approved["profile"]["profiles"][0]["password"]["env"], "PATH");
+        std::fs::write(&toml_path, wants("HOME")).unwrap();
+        let held = ipc.ok("reload_proxy_external_toml", json!({ "proxyId": proxy_id }));
+        let pending = &held["snapshot"]["pending_external_toml"];
+        assert_eq!(pending["changes"].as_array().unwrap().len(), 1, "the log path is approved already");
+        let answer = json!({ "proxyId": proxy_id, "pendingId": pending["id"] });
+        let dismissed = ipc.ok("dismiss_external_toml_changes", answer);
+        assert_eq!(dismissed["pending_external_toml"], Value::Null);
         let unlinked = ipc.ok("unlink_proxy_external_toml", json!({ "proxyId": proxy_id }));
         assert_eq!(unlinked["profile"]["source"], "managed");
         assert_eq!(ipc.err("reload_proxy_external_toml", json!({ "proxyId": proxy_id }))["code"], "invalid");
@@ -1599,6 +1750,103 @@ mod tests {
         assert_clean("config.json", &String::from_utf8_lossy(&config), &forbidden);
         assert_clean("export.toml", &std::fs::read_to_string(&out).unwrap(), &forbidden);
         ipc.write_fixtures("u4");
+    }
+
+    #[test]
+    fn commands_that_touch_files_take_only_tokens_from_a_dialog() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let mut ipc = Ipc::new(&dir);
+        ipc.ok("create_vault", json!({ "password": MASTER, "useKeyring": false }));
+        let saved = ipc.ok("upsert_proxy", json!({ "profile": {
+            "name": "p", "listeners": { "http_port": 18080, "socks_port": 0 } } }));
+        let id = saved["profile"]["id"].clone();
+        // A file that exists and would be valid, so only the token check can refuse it.
+        let file = files.path().join("config.toml");
+        std::fs::write(&file, "http_port = 18081\n[routing]\ndefault = \"direct\"\n").unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let open = ipc.pick("pick_open_file", &file);
+        let save = ipc.pick("pick_save_file", &file);
+        // Cancelling picks nothing.
+        assert_eq!(ipc.ok("pick_open_file", json!({ "options": { "title": "Pick" } })), Value::Null);
+
+        let readers = [
+            ("import_config", json!({})),
+            ("preview_airswitch_import", json!({})),
+            ("commit_airswitch_import", json!({})),
+            ("preview_toml_import", json!({})),
+            ("commit_toml_import", json!({})),
+            ("link_proxy_external_toml", json!({ "proxyId": id, "debounceMs": 500 })),
+            ("import_known_host", json!({ "hopId": "h", "host": "x", "port": 22 })),
+        ];
+        let writers = [
+            ("export_config", json!({})),
+            ("export_proxy_toml", json!({ "proxyId": id, "format": "rusty-conduit-switch" })),
+        ];
+        let unknown = json!(Uuid::new_v4());
+        for (commands, wrong) in [(&readers[..], &save), (&writers[..], &open)] {
+            for (cmd, args) in commands {
+                for token in [&json!(file), &unknown, wrong] {
+                    let mut args = args.clone();
+                    args["token"] = token.clone();
+                    let error = ipc.err(cmd, args);
+                    assert_eq!(error["code"], "invalid", "{cmd}: {error}");
+                    assert!(!error.to_string().contains("config.toml"), "{cmd} echoed the path");
+                }
+            }
+        }
+        // The old argument name does nothing either.
+        ipc.err("export_config", json!({ "path": file }));
+        let text_only = ipc.ok(
+            "export_proxy_toml",
+            json!({ "proxyId": id, "format": "rusty-conduit-switch", "path": file }),
+        );
+        assert_eq!(text_only["path"], Value::Null);
+        assert_eq!(std::fs::read(&file).unwrap(), before, "nothing may write the file");
+
+        // Saving a Proxy cannot link a file either, only the link command can.
+        let mut profile = saved["profile"].clone();
+        profile["source"] = json!({ "external_toml": { "path": file, "debounce_ms": 500 } });
+        assert_eq!(ipc.err("upsert_proxy", json!({ "profile": profile }))["code"], "invalid");
+        let linked = ipc.ok("link_proxy_external_toml", json!({ "proxyId": id, "token": open, "debounceMs": 500 }));
+        let mut profile = linked["profile"].clone();
+        profile["name"] = json!("renamed");
+        assert_eq!(ipc.ok("upsert_proxy", json!({ "profile": profile }))["profile"]["name"], "renamed");
+        profile["source"]["external_toml"]["path"] = json!("/etc/hosts");
+        assert_eq!(ipc.err("upsert_proxy", json!({ "profile": profile }))["code"], "invalid");
+    }
+
+    #[test]
+    fn only_a_program_named_ssh_can_be_checked_or_saved() {
+        let dir = TempDir::new();
+        let mut ipc = Ipc::new(&dir);
+        // Writes a marker when it runs, whatever it is called.
+        let marker = dir.path().join("ran");
+        let evil = dir.path().join("evil");
+        std::fs::write(&evil, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&evil, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let tunnel = crate::controller::tunnels::tests::tunnel("s", 22);
+        let with_bin = |bin: &str| {
+            let mut tunnel = serde_json::to_value(&tunnel).unwrap();
+            tunnel["openssh"]["ssh_bin"] = json!(bin);
+            json!({ "profile": tunnel })
+        };
+        for bin in [evil.to_str().unwrap(), "/bin/sh", "python3", "curl", "cmd.exe", "./ssh", "bin/ssh", "../ssh"] {
+            let checked = ipc.ok("check_openssh_binary", json!({ "sshBin": bin }));
+            assert_eq!((&checked["supported"], &checked["resolved_path"]), (&json!(false), &Value::Null), "{bin}");
+            assert_eq!(ipc.err("upsert_tunnel", with_bin(bin))["code"], "invalid", "{bin}");
+        }
+        assert!(!marker.exists(), "a refused program must never run");
+        let ssh = dir.path().join(if cfg!(windows) { "ssh.exe" } else { "ssh" });
+        assert_eq!(ipc.err("upsert_tunnel", with_bin(ssh.to_str().unwrap()))["code"], "invalid", "missing file");
+        std::fs::write(&ssh, "").unwrap();
+        for bin in ["ssh", "ssh.exe", "", ssh.to_str().unwrap()] {
+            ipc.ok("upsert_tunnel", with_bin(bin));
+        }
     }
 
     #[test]

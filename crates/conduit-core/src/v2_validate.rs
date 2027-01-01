@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
 
+use rusty_conduit_engine::auth::{InboundAuth, InboundAuthError};
 use rusty_conduit_engine::filter::FilterRule;
 use rusty_conduit_engine::logging::{LogFormat, LogLevel};
 use rusty_conduit_engine::mitm::MIN_MITM_CERT_TTL;
@@ -33,6 +34,8 @@ use crate::{MappingError, SshIpVersion, ValidateError};
 pub enum ProxyValidateError {
     #[error("no listeners: set a non-zero HTTP or SOCKS port")]
     NoListeners,
+    #[error("client sign-in: {0}")]
+    InboundAuth(#[from] InboundAuthError),
     #[error("MITM is on but no CA is selected: upload a CA in the Key Vault and choose it")]
     MissingMitmCa,
     #[error("--mitm-cert-ttl must be at least 10s (got {})", humantime::format_duration(*.0))]
@@ -131,6 +134,10 @@ pub fn validate_tunnel(tunnel: &Tunnel) -> Result<(), ValidateError> {
             return Err(ValidateError::EmptySshTarget)
         }
         Some(_) => {}
+    }
+    // That listener has no filters, no sign-in, and no logs, so only this computer may reach it.
+    if !tunnel.openssh.ssh_socks_bind.is_loopback() {
+        return Err(ValidateError::SshSocksBindNotLoopback(tunnel.openssh.ssh_socks_bind));
     }
 
     if tunnel.forward.enabled {
@@ -240,6 +247,11 @@ fn validate_proxy_inner(
 ) -> Result<(), ProxyValidateError> {
     if proxy.listeners.http_port == 0 && proxy.listeners.socks_port == 0 {
         return Err(ProxyValidateError::NoListeners);
+    }
+
+    if let Some(auth) = &proxy.inbound_auth {
+        // Only the username is known here; the runtime checks the vaulted password.
+        InboundAuth::new(auth.username.as_str(), "x")?;
     }
 
     if let Some(mitm) = &proxy.mitm {
@@ -359,7 +371,7 @@ mod tests {
         ReverseConfig,
     };
     use crate::v2_model::{
-        RouteOneOrMany, UpstreamPasswordSource, UpstreamProfile,
+        ProxyInboundAuth, RouteOneOrMany, UpstreamPasswordSource, UpstreamProfile,
     };
     use crate::SecretRef;
     use crate::rule_to_target;
@@ -367,6 +379,7 @@ mod tests {
 
     fn hop() -> HopEntry {
         HopEntry {
+            allow_kbd_interactive: false,
             hop_id: "t".into(),
             name: "t".into(),
             host: HostProfile { host: "10.0.0.1".into(), user: "root".into(), ..Default::default() },
@@ -422,6 +435,23 @@ mod tests {
     }
 
     #[test]
+    fn tunnel_internal_socks_bind_must_be_loopback() {
+        let mut t = tunnel();
+        for bind in ["127.0.0.1", "127.8.8.8", "::1"] {
+            t.openssh.ssh_socks_bind = bind.parse().unwrap();
+            assert!(validate_tunnel(&t).is_ok(), "{bind}");
+        }
+        for bind in ["0.0.0.0", "::", "192.0.2.1", "::ffff:192.0.2.1"] {
+            let bind: std::net::IpAddr = bind.parse().unwrap();
+            t.openssh.ssh_socks_bind = bind;
+            assert!(matches!(
+                validate_tunnel(&t),
+                Err(ValidateError::SshSocksBindNotLoopback(refused)) if refused == bind
+            ));
+        }
+    }
+
+    #[test]
     fn tunnel_extra_args_checks() {
         let check = |args: &[&str]| {
             let mut t = tunnel();
@@ -438,6 +468,20 @@ mod tests {
             &["-oHostName=evil.example.com"],
             &["-oHostKeyAlias=evil"],
             &["-oVerifyHostKeyDNS=yes"],
+            &["-p", "2222"],
+            &["-p2222"],
+            &["-lFoo"],
+            &["-L", "8080:db:80"],
+            &["-R9090:db:90"],
+            &["-D", "1080"],
+            &["-g"],
+            &["-X"],
+            &["-Y"],
+            &["-w", "0:0"],
+            &["-oUser=root"],
+            &["-o", "Port=2222"],
+            &["-o", "localforward 8080 db:80"],
+            &["-oClearAllForwardings=yes"],
             &["--"],
             &["evil.example.com"],
             &["-v", "evil.example.com"],
@@ -449,9 +493,8 @@ mod tests {
         }
         for args in [
             &["-o", "Compression=yes"][..],
-            &["-p", "2222"],
-            &["-p2222"],
-            &["-lFoo"],
+            &["-o", "ServerAliveInterval=30"],
+            &["-oConnectTimeout=10"],
             &["-c", "aes256-gcm@openssh.com"],
             &["-vvv"],
         ] {
@@ -553,6 +596,23 @@ mod tests {
         assert!(matches!(validate_proxy(&p, &[id], &[]), Err(ProxyValidateError::NoListeners)));
         p.listeners.socks_port = 1081;
         assert!(validate_proxy(&p, &[id], &[]).is_ok());
+    }
+
+    #[test]
+    fn proxy_inbound_auth_needs_a_usable_username() {
+        let id = TunnelId::new();
+        let mut p = proxy(id);
+        for (username, ok) in [("alice", true), ("", false), ("a:b", false), ("a\nb", false)] {
+            p.inbound_auth = Some(ProxyInboundAuth {
+                username: username.into(),
+                password_secret_ref: SecretRef::new(),
+            });
+            let result = validate_proxy(&p, &[id], &[]);
+            assert_eq!(result.is_ok(), ok, "{username:?}");
+            if let Err(error) = result {
+                assert!(matches!(error, ProxyValidateError::InboundAuth(_)), "{error}");
+            }
+        }
     }
 
     #[test]
