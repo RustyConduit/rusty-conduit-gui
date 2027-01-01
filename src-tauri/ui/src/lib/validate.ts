@@ -117,7 +117,7 @@ export function filterRuleError(raw: string): string | null {
 }
 
 /** Same list as `DENIED_SHORT_FLAGS` in `conduit-core`. Case-sensitive. */
-const DENIED_SHORT_FLAGS: readonly string[] = ["F", "J", "i", "O", "S", "A", "a", "W"];
+const DENIED_SHORT_FLAGS: readonly string[] = ["F", "J", "i", "O", "S", "A", "a", "W", "I", "E"];
 
 /** Same list as `DENIED_OPTIONS` in `conduit-core`. Matched without regard to ASCII case. */
 const DENIED_OPTIONS: readonly string[] = [
@@ -140,6 +140,13 @@ const DENIED_OPTIONS: readonly string[] = [
   "UpdateHostKeys",
   "Host",
   "Match",
+  "PKCS11Provider",
+  "SecurityKeyProvider",
+  "IdentitiesOnly",
+  "CertificateFile",
+  "HostName",
+  "HostKeyAlias",
+  "VerifyHostKeyDNS",
 ];
 
 /** Same as `VALUE_FLAGS` in `conduit-core`: short flags that take the rest of their token. */
@@ -157,9 +164,11 @@ function deniedOption(text: string): string | null {
 
 /**
  * Mirrors `denylisted_flag`. Every token is checked as a possible option, so the value after a
- * separate `-o` is caught without tracking position. Short flags are walked like getopt.
+ * separate `-o` is caught without tracking position. Short flags are walked like getopt. `--` is
+ * denied too: it would end option parsing before the app's own target.
  */
 export function denylistedFlag(token: string): string | null {
+  if (token === "--") return "--";
   const undashed = token.startsWith("--")
     ? token.slice(2)
     : token.startsWith("-")
@@ -180,6 +189,32 @@ export function denylistedFlag(token: string): string | null {
     if (VALUE_FLAGS.includes(c)) return null;
   }
   return null;
+}
+
+/** Mirrors `takes_next_token`: whether `ssh` reads the token after this one as its value. */
+function takesNextToken(token: string): boolean {
+  if (!token.startsWith("-")) return false;
+  const cluster = token.slice(1);
+  const at = [...cluster].findIndex((c) => VALUE_FLAGS.includes(c));
+  return at >= 0 && at === [...cluster].length - 1;
+}
+
+/**
+ * Mirrors `validate_extra_args`: the indexes of tokens `ssh` would read as the host to connect
+ * to. A token used up as a flag's value is not itself read as a flag.
+ */
+export function positionalArgs(args: readonly string[]): number[] {
+  const found: number[] = [];
+  let isValue = false;
+  args.forEach((arg, index) => {
+    if (isValue) {
+      isValue = false;
+      return;
+    }
+    if (!arg.startsWith("-") || arg === "-") found.push(index);
+    else isValue = takesNextToken(arg);
+  });
+  return found;
 }
 
 /** An extra argument written the way `ssh_config` is, which `ssh` would not read as an option. */
@@ -329,9 +364,14 @@ function opensshErrors(
     errors["openssh.ssh_socks_port"] = "Use a port from 0 to 65535. 0 picks a free port.";
   }
   // The backend applies this denylist for every engine, so it is checked for every engine.
+  const positional = positionalArgs(openssh.extra_args);
   openssh.extra_args.forEach((arg, index) => {
     const flag = denylistedFlag(arg);
-    if (flag) errors[`openssh.extra_args:${index}`] = `"${arg}" uses the forbidden flag ${flag}.`;
+    if (flag) {
+      errors[`openssh.extra_args:${index}`] = `"${arg}" uses the forbidden flag ${flag}.`;
+    } else if (positional.includes(index)) {
+      errors[`openssh.extra_args:${index}`] = `"${arg}" is not an option, so ssh would read it as the host.`;
+    }
   });
 }
 

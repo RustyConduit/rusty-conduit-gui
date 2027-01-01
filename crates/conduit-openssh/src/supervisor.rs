@@ -411,6 +411,7 @@ impl OpenSshSupervisor {
         }
         command
             .args(&extra_args)
+            .arg("--")
             .arg(&target_alias)
             .env_clear()
             .envs(child_env)

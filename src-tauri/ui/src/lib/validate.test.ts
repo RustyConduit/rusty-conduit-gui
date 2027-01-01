@@ -12,6 +12,7 @@ import {
   isLoopback,
   isPort,
   isSyntheticTarget,
+  positionalArgs,
   redactArgs,
   configLineArgs,
   portSpecError,
@@ -218,6 +219,28 @@ describe("denylistedFlag", () => {
     assert.equal(denylistedFlag("-J"), "J");
     assert.equal(denylistedFlag("-i"), "i");
     assert.equal(denylistedFlag("-A"), "A");
+    assert.equal(denylistedFlag("-I"), "I");
+    assert.equal(denylistedFlag("-I/tmp/evil.so"), "I");
+    assert.equal(denylistedFlag("-vE/tmp/log"), "E");
+  });
+
+  test("catches provider, identity, and host key options", () => {
+    for (const option of [
+      "PKCS11Provider",
+      "SecurityKeyProvider",
+      "IdentitiesOnly",
+      "CertificateFile",
+      "HostName",
+      "HostKeyAlias",
+      "VerifyHostKeyDNS",
+    ]) {
+      assert.equal(denylistedFlag(`-o${option}=x`), option);
+      assert.equal(denylistedFlag(`${option.toLowerCase()} x`), option);
+    }
+  });
+
+  test("catches the end-of-options marker", () => {
+    assert.equal(denylistedFlag("--"), "--");
   });
 
   test("walks bundled short flags", () => {
@@ -250,6 +273,27 @@ describe("denylistedFlag", () => {
     assert.equal(denylistedFlag("-o"), null);
     assert.equal(denylistedFlag("-oCompression=yes"), null);
     assert.equal(denylistedFlag("Compression=yes"), null);
+  });
+});
+
+describe("positionalArgs", () => {
+  test("finds tokens ssh would read as the host", () => {
+    assert.deepEqual(positionalArgs(["evil.example.com"]), [0]);
+    assert.deepEqual(positionalArgs(["-v", "evil.example.com"]), [1]);
+    assert.deepEqual(positionalArgs(["Compression=yes"]), [0]);
+    assert.deepEqual(positionalArgs(["-"]), [0]);
+    assert.deepEqual(positionalArgs(["-p2222", "evil.example.com"]), [1]);
+    assert.deepEqual(positionalArgs(["-p", "2222", "evil.example.com"]), [2]);
+    // `p` is the value of `-l`, and `-p` is the value of `-o`.
+    assert.deepEqual(positionalArgs(["-lp", "evil.example.com"]), [1]);
+    assert.deepEqual(positionalArgs(["-o", "-p", "evil.example.com"]), [2]);
+  });
+
+  test("leaves flags and their values alone", () => {
+    assert.deepEqual(positionalArgs([]), []);
+    assert.deepEqual(positionalArgs(["-o", "Compression=yes", "-vvv", "-p2222", "-lFoo"]), []);
+    assert.deepEqual(positionalArgs(["-p", "2222", "-c", "aes256-gcm@openssh.com"]), []);
+    assert.deepEqual(positionalArgs(["-vp", "2222", "-L", "8080:localhost:80"]), []);
   });
 });
 
@@ -358,6 +402,10 @@ describe("tunnelErrors", () => {
   test("checks the denylist, reconnect order, and keepalive", () => {
     const t = validTunnel();
     assert.ok(tunnelErrors({ ...t, openssh: { ...t.openssh, extra_args: ["-oProxyCommand=nc"] } })["openssh.extra_args:0"]);
+    const args = (extra_args: string[]) => tunnelErrors({ ...t, openssh: { ...t.openssh, extra_args } });
+    assert.ok(args(["--"])["openssh.extra_args:0"]);
+    assert.ok(args(["-v", "evil.example.com"])["openssh.extra_args:1"]);
+    assert.deepEqual(args(["-o", "Compression=yes", "-p", "2222"]), {});
     const delays = { ...t.keepalive, reconnect_initial_delay: 100, reconnect_max_delay: 1 };
     assert.ok(tunnelErrors({ ...t, keepalive: delays })["keepalive.reconnect_initial_delay"]);
     assert.ok(tunnelErrors({ ...t, keepalive: { ...t.keepalive, tcp_keepalive_retries: 0 } })["keepalive.tcp_keepalive_retries"]);
