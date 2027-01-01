@@ -4,7 +4,7 @@
 - Goal ID: 20270101-gui-zero-ux-security
 - Outcome: Patch all verified zero-UX-impact security vulnerabilities and hardening gaps in `rusty-conduit-gui` (F-16, F-17, F-18, F-20, F-24, F-27, F-28, F-30, F-08) with regression tests and updated DOX contracts.
 - Done when: All 6 phases pass their checks, affected `DOX.md` docs and `src-tauri/ui/dist` are up to date, and the full workspace verification suite exits 0 without touching formatting outside changed hunks.
-- Goal status: approved
+- Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: none
 
@@ -32,9 +32,9 @@
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: approved; ready to begin execution
-- Next role: planner
-- Next action: begin execution and delegate phase-0001
+- Current position: phase-0001 delegated
+- Next role: executor
+- Next action: execute phase-0001
 - Last verified evidence: Goal Ledger valid (6 phases, 0 warnings)
 - Blockers: none
 
@@ -47,3 +47,4 @@
 ## Log
 - created ledger with 6 phases
 - user approved Gates A-C; created isolated branch goal/20270101-gui-zero-ux-security from main@a2a65dcb429408c81ebdba9f714e7d90d4fc551b
+- began execution; delegated phase-0001 to herdr-subagent claude (opus, effort=high)
