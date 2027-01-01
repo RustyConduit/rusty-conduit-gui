@@ -1,6 +1,6 @@
 # phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0004
 - Goal: Pin every external GitHub Action in `ci.yml` and `release.yml` to its verified 40-char commit SHA, remove `Swatinem/rust-cache` from the `release.yml` `package` job, and switch the Windows Authenticode `timestampUrl` to HTTPS.
