@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0004 done
-- Next role: planner
-- Next action: review phase-0004 and continue
-- Last verified evidence: phase-0004 Verify block exit 0 (347 tests passed across conduit-vault, conduit-ssh, rusty-conduit-gui; clippy -D warnings); Windows ACL code linted and linked for x86_64-pc-windows-gnu, not executed
+- Current position: phase-0005 delegated
+- Next role: executor
+- Next action: execute phase-0005
+- Last verified evidence: planner verified phase-0004 Verify block exit 0 (conduit-vault + conduit-ssh + rusty-conduit-gui + secret_leak_scan + clippy + PURE_RUST_CRYPTO_OK + x86_64-pc-windows-gnu check)
 - Blockers: none
 
 ## Review
@@ -55,3 +55,4 @@
 - phase-0003 done; its Verify block exits 0
 - planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
 - phase-0004 done; its Verify block exits 0
+- planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
