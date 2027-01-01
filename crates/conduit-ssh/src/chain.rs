@@ -579,7 +579,8 @@ async fn auth_keyboard(
                 partial_success,
             }) => return classify_failure(handle, remaining_methods.is_empty(), partial_success),
             Ok(KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. }) => {
-                let mut responses = Vec::with_capacity(prompts.len());
+                // Wiped on an early return; russh takes ownership of the answers it is given.
+                let mut responses = Zeroizing::new(Vec::with_capacity(prompts.len()));
                 for prompt in &prompts {
                     match answer_for(answers, &prompt.prompt) {
                         Some(answer) => responses.push(answer.to_string()),
@@ -592,7 +593,7 @@ async fn auth_keyboard(
                     }
                 }
                 reply = handle
-                    .authenticate_keyboard_interactive_respond(responses)
+                    .authenticate_keyboard_interactive_respond(std::mem::take(&mut *responses))
                     .await;
             }
         }

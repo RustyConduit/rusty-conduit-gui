@@ -11,6 +11,8 @@ mod crypto;
 mod keys;
 mod keyring;
 mod store;
+#[cfg(windows)]
+mod win_acl;
 
 pub use crypto::{
     decrypt_record, derive_master_key, generate_dek, encrypt_record, Argon2Params, Dek,
@@ -24,9 +26,32 @@ pub use keys::{
 pub use keyring::{KeyringBackend, MemoryKeyringBackend, OsKeyringBackend};
 pub use store::{Record, Vault, UPSTREAM_PASSWORD_RECORD};
 
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+
+/// Creates a new file for writing that only its owner can open, from the first byte: `0600` on
+/// Unix, a protected DACL with the current user as its only entry on Windows. Fails with
+/// `AlreadyExists` if `path` is taken, so nothing is ever reused or followed.
+pub fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        win_acl::create_owner_only_file(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
+}
 
 /// Errors raised by the vault. Never leaks secret material in its `Display`/`Debug` output.
 #[derive(Debug, Error)]

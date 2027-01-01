@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::crypto::{decrypt_record, encrypt_record, generate_dek, Dek, VaultHeader};
 use crate::keyring::KeyringBackend;
-use crate::VaultError;
+use crate::{create_private_file, VaultError};
 
 /// Record type of an upstream proxy password (`UpstreamPasswordSource::Vault` in
 /// `conduit-core`). Bound into the record's AAD like every other record type.
@@ -155,6 +155,9 @@ impl Vault {
 
     /// Create a brand-new hybrid vault: the DEK is stored in `keyring` AND wrapped by `password`
     /// in the header, so it can be unlocked by keyring or by master password. Returned unlocked.
+    ///
+    /// The file is saved first, so a failed save leaves no key in the keyring. If the keyring
+    /// then refuses the key, the new file is removed again. `path` must not hold a vault yet.
     pub fn create_with_keyring(
         path: impl Into<PathBuf>,
         keyring: &dyn KeyringBackend,
@@ -162,13 +165,15 @@ impl Vault {
         params: crate::crypto::Argon2Params,
     ) -> Result<Self, VaultError> {
         let path = path.into();
-        let id = Self::id_for(&path);
         let dek = generate_dek();
-        keyring.set_dek(&id, &dek)?;
         let header = VaultHeader::new(&dek, &params, password);
         let mut vault = Vault::lock_only(path, header, Vec::new());
         vault.dek = Some(dek);
         vault.save()?;
+        if let Err(error) = vault.store_in_keyring(keyring) {
+            let _ = fs::remove_file(&vault.path);
+            return Err(error);
+        }
         Ok(vault)
     }
 
@@ -447,7 +452,8 @@ fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
 }
 
 /// Atomically write `bytes` to `path`: temp file in the same directory, `sync_all`, rename over the
-/// destination, created `0600`. Mirrors `conduit-core::storage::atomic_write_json`.
+/// destination, created owner-only ([`create_private_file`]). A failed write removes the temp
+/// file. Mirrors `conduit-core::storage::atomic_write_json`.
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     use uuid::Uuid;
 
@@ -462,27 +468,15 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     // Ensure the destination directory exists before creating the temp file.
     fs::create_dir_all(dir)?;
 
-    {
-        let mut tmp = create_private(&tmp_path)?;
-        tmp.write_all(bytes)?;
-        tmp.sync_all()?;
+    let mut tmp = create_private_file(&tmp_path)?;
+    let written = tmp.write_all(bytes).and_then(|()| tmp.sync_all());
+    // Closed first: Windows cannot rename or remove a file that is still open here.
+    drop(tmp);
+    let result = written.and_then(|()| fs::rename(&tmp_path, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
-
-    fs::rename(&tmp_path, path)?;
-    Ok(())
-}
-
-/// Create a new file that only its owner can read or write (`0600` on Unix) from the first
-/// byte, so secrets never sit in a world-readable temp file. Fails if `path` already exists.
-fn create_private(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+    result
 }
 
 #[cfg(test)]
@@ -616,6 +610,66 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_save_leaves_the_keyring_untouched() {
+        let dir = tmp_vault("unused").parent().unwrap().to_path_buf();
+        fs::create_dir_all(&dir).unwrap();
+        // The vault's parent is a file, so the save cannot succeed.
+        let blocker = dir.join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("vault.bin");
+        let keyring = MemoryKeyringBackend::new();
+        let err = Vault::create_with_keyring(&path, &keyring, b"master", Argon2Params::FAST)
+            .unwrap_err();
+        assert!(matches!(err, VaultError::WriteFile { .. }), "{err}");
+        assert!(matches!(
+            keyring.get_dek(&Vault::id_for(&path)),
+            Err(VaultError::KeyringEntryMissing { .. })
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A keyring that refuses every key, after checking that the vault file is already saved.
+    struct RefusingKeyring;
+
+    impl KeyringBackend for RefusingKeyring {
+        fn get_dek(&self, vault_id: &str) -> Result<Dek, VaultError> {
+            Err(VaultError::KeyringEntryMissing { vault_id: vault_id.to_string() })
+        }
+
+        fn set_dek(&self, vault_id: &str, _dek: &Dek) -> Result<(), VaultError> {
+            assert!(Path::new(vault_id).is_file(), "the vault must be saved before the keyring");
+            Err(VaultError::KeyringUnavailable { reason: "refused".into() })
+        }
+
+        fn delete_dek(&self, _vault_id: &str) -> Result<(), VaultError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_refused_keyring_write_removes_the_new_vault_file() {
+        let path = tmp_vault("refused");
+        let err = Vault::create_with_keyring(&path, &RefusingKeyring, b"master", Argon2Params::FAST)
+            .unwrap_err();
+        assert!(matches!(err, VaultError::KeyringUnavailable { .. }), "{err}");
+        let dir = path.parent().unwrap();
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0, "no vault or temp file may remain");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_atomic_write_leaves_no_temp_file() {
+        let path = tmp_vault("occupied");
+        let dir = path.parent().unwrap();
+        // A non-empty directory at the destination makes the rename fail.
+        fs::create_dir_all(path.join("child")).unwrap();
+        assert!(atomic_write_bytes(&path, b"secret").is_err());
+        let names: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["occupied"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn password_vault_can_be_moved_onto_the_keyring_and_off_again() {
         let path = tmp_vault("move-to-keyring");
         let keyring = MemoryKeyringBackend::new();
@@ -705,9 +759,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let path = tmp_vault("private.tmp");
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let file = create_private(&path).unwrap();
+            let file = create_private_file(&path).unwrap();
             assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-            assert!(create_private(&path).is_err(), "an existing file must not be reused");
+            assert!(create_private_file(&path).is_err(), "an existing file must not be reused");
             let _ = fs::remove_file(&path);
         }
     }
