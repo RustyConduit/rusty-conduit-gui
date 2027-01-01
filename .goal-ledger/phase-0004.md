@@ -1,6 +1,6 @@
 # phase-0004 — Harden vault and SSH zeroization, save-before-keyring, temp cleanup, and Windows file ACLs (F-30)
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0003
 - Goal: Close residual secret zeroization gaps in `conduit-vault` and `conduit-ssh`, write `vault.bin` before storing the DEK in the OS keyring, clean up failed `.tmp` files in `atomic_write_bytes`, and create `vault.bin` and private exports with owner-only protected NTFS DACLs on Windows.
