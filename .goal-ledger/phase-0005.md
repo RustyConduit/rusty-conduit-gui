@@ -1,6 +1,6 @@
 # phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 
-- Status: ongoing
+- Status: needs-human — reason: sub-task 2 requires timestampUrl 'https://timestamp.digicert.com', but that host does not accept connections on port 443 (4 attempts: connect failed/timed out; port 80 open and returns a Granted RFC 3161 reply; HTTPS to www.digicert.com and github.com works). Making the change would likely break signed Windows release builds. Should the plan keep http://timestamp.digicert.com (and fix Done when, sub-task 2 and Verify), or name another timestamp server that supports HTTPS?
 - Owner: executor
 - Depends on: phase-0004
 - Goal: Pin every external GitHub Action in `ci.yml` and `release.yml` to its verified 40-char commit SHA, remove `Swatinem/rust-cache` from the `release.yml` `package` job, and switch the Windows Authenticode `timestampUrl` to HTTPS.
@@ -23,8 +23,8 @@
 - Out: `scripts/validate-release-config.py`, `src-tauri/**`, `crates/**`, `DOX.md`
 
 ## Sub-tasks
-1. [todo] In `.github/workflows/ci.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-node`, `actions/setup-python`, `Swatinem/rust-cache`) without altering any job names, triggers, matrix, or commands — done when: zero unpinned external `uses:` lines remain in `.github/workflows/ci.yml`.
-2. [todo] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step from the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.digicert.com'` — done when: zero unpinned external `uses:` lines remain, `Swatinem/rust-cache` does not appear in `release.yml`, and `http://timestamp.digicert.com` does not appear in `release.yml`.
+1. [done] In `.github/workflows/ci.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-node`, `actions/setup-python`, `Swatinem/rust-cache`) without altering any job names, triggers, matrix, or commands — done when: zero unpinned external `uses:` lines remain in `.github/workflows/ci.yml`.
+2. [ongoing] In `.github/workflows/release.yml`, replace every external `uses:` action tag with its verified 40-char commit SHA and `# vN` comment (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`), delete the `Cache Rust builds` (`Swatinem/rust-cache`) step from the `package` job, and change `timestampUrl = 'http://timestamp.digicert.com'` to `timestampUrl = 'https://timestamp.digicert.com'` — done when: zero unpinned external `uses:` lines remain, `Swatinem/rust-cache` does not appear in `release.yml`, and `http://timestamp.digicert.com` does not appear in `release.yml`.
 3. [todo] Verify both workflow files parse cleanly with `ruby -ryaml`, check that every external `uses:` matches `@[0-9a-f]{40}`, confirm every job/command invariant checked by `scripts/validate-release-config.py` still holds, and run `python3 scripts/validate-release-config.py` if PyYAML is available (otherwise run its non-PyYAML checks directly via python3 and note PyYAML absence in `## Evidence`) — done when: the `## Verify` command exits 0.
 
 ## Verify
@@ -53,6 +53,20 @@ puts "GUI_WORKFLOWS_OK"
 
 ## Log
 - (append-only, one line per event)
+- began phase-0005; re-checked the six planned SHAs and the HTTPS timestamp endpoint before editing
+- sub-task 1: pinned all 6 external `uses:` lines in ci.yml to the planned SHAs with `# vN` comments
+- sub-task 2 (partial): pinned all 7 remaining external `uses:` lines in release.yml and deleted the `Cache Rust builds` step; left `timestampUrl` on http because the HTTPS endpoint does not accept connections
+- escalated: timestampUrl decision needed; sub-task 3 not started as such, but its checks were run on the partial work (see Evidence)
 
 ## Evidence
 - (append-only: command → observed result)
+- `git ls-remote https://github.com/<action> refs/tags/<vN>` for all six actions → every planned SHA matches the live tag (rust-cache v2 is annotated; the planned SHA is its peeled commit)
+- `curl --data-binary @req.tsq http://timestamp.digicert.com` (RFC 3161 query) → 200 application/timestamp-reply, `Status: Granted.`
+- same query to `https://timestamp.digicert.com` → curl (7) Failed to connect to port 443; 3 more attempts → curl (28) connect timeout after 8 s
+- `nc -z 216.168.244.9 80` / `443` → open / closed; control `https://www.digicert.com` → 301, `https://github.com` → 200 (tested from one network only)
+- sub-task 1: grep for external `uses:` without `@<40 hex> # vN` in ci.yml → none
+- sub-task 2 (partial): same grep in release.yml → none; `grep rust-cache release.yml` → none; `http://timestamp.digicert.com` still present on purpose
+- `ruby -ryaml` parse → both files parse; jobs frontend,rust-and-e2e and verify,version,package,release
+- `python3 scripts/validate-release-config.py` (system Python, no PyYAML) → exit 1, only error: `PyYAML is required to validate workflows`
+- same script in a throwaway venv outside the repo with PyYAML installed → `RELEASE_CONFIG_OK`, exit 0
+- `## Verify` block → exit 1: `http timestampUrl still in release.yml` (expected while the decision is open)

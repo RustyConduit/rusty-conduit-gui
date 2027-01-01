@@ -28,15 +28,15 @@
 - [done] phase-0002 — Harden OpenSSH askpass, binary probe env_clear, and SOCKS ready grace (F-20, F-24, F-18, F-30)
 - [done] phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 - [done] phase-0004 — Harden vault and SSH zeroization, save-before-keyring, temp cleanup, and Windows file ACLs (F-30)
-- [ongoing] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
+- [needs-human — reason: sub-task 2 requires timestampUrl 'https://timestamp.digicert.com', but that host does not accept connections on port 443 (4 attempts: connect failed/timed out; port 80 open and returns a Granted RFC 3161 reply; HTTPS to www.digicert.com and github.com works). Making the change would likely break signed Windows release builds. Should the plan keep http://timestamp.digicert.com (and fix Done when, sub-task 2 and Verify), or name another timestamp server that supports HTTPS?] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0005 executing
-- Next role: executor
-- Next action: finish phase-0005
+- Current position: phase-0005 needs-human
+- Next role: planner
+- Next action: resolve phase-0005 blocker
 - Last verified evidence: planner verified phase-0004 Verify block exit 0 (conduit-vault + conduit-ssh + rusty-conduit-gui + secret_leak_scan + clippy + PURE_RUST_CRYPTO_OK + x86_64-pc-windows-gnu check)
-- Blockers: none
+- Blockers: sub-task 2 requires timestampUrl 'https://timestamp.digicert.com', but that host does not accept connections on port 443 (4 attempts: connect failed/timed out; port 80 open and returns a Granted RFC 3161 reply; HTTPS to www.digicert.com and github.com works). Making the change would likely break signed Windows release builds. Should the plan keep http://timestamp.digicert.com (and fix Done when, sub-task 2 and Verify), or name another timestamp server that supports HTTPS?
 
 ## Review
 - Reviewed by: none
@@ -56,3 +56,4 @@
 - planner accepted phase-0003 and delegated phase-0004 to herdr-subagent claude (opus, effort=high)
 - phase-0004 done; its Verify block exits 0
 - planner accepted phase-0004 and delegated phase-0005 to herdr-subagent claude (opus, effort=high)
+- phase-0005 escalated: https://timestamp.digicert.com does not accept connections; pins and cache removal are done
