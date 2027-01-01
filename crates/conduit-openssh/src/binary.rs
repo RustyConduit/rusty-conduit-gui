@@ -341,10 +341,12 @@ mod tests {
 
     #[test]
     fn missing_binary_is_reported() {
-        let info = check_openssh_binary("/nonexistent/conduit/ssh");
+        // A path that is absolute on every platform: on Windows, "/ssh" has no drive.
+        let dir = crate::runtime_dir::RuntimeDir::create().unwrap();
+        let info = check_openssh_binary(dir.path().join("ssh").to_str().unwrap());
         assert!(!info.supported);
         assert_eq!(info.resolved_path, None);
-        assert!(info.message.contains("not found"));
+        assert!(info.message.contains("not found"), "{info:?}");
     }
 
     #[cfg(unix)]
