@@ -29,12 +29,12 @@
 - [done] phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 - [done] phase-0004 — Harden vault and SSH zeroization, save-before-keyring, temp cleanup, and Windows file ACLs (F-30)
 - [done] phase-0005 — Pin GitHub Actions by SHA, drop release cache, and use HTTPS timestampUrl (F-08)
-- [todo] phase-0006 — Update affected DOX docs and run full workspace verification
+- [ongoing] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0006 delegated
+- Current position: phase-0006 executing
 - Next role: executor
-- Next action: execute phase-0006
+- Next action: finish phase-0006
 - Last verified evidence: planner verified phase-0005 Verify block exit 0 (GUI_WORKFLOWS_OK, all external uses pinned by 40-char SHA, no rust-cache/npm-cache in release.yml, timestampUrl=https://timestamp.sectigo.com)
 - Blockers: none
 
