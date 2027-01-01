@@ -10,7 +10,7 @@
 //! `lock` / drop.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -26,6 +26,9 @@ use crate::VaultError;
 /// Record type of an upstream proxy password (`UpstreamPasswordSource::Vault` in
 /// `conduit-core`). Bound into the record's AAD like every other record type.
 pub const UPSTREAM_PASSWORD_RECORD: &str = "upstream_password";
+
+/// Largest `vault.bin` that is read.
+const MAX_VAULT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A single encrypted secret record. The ciphertext is base64-encoded for the on-disk JSON form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +175,7 @@ impl Vault {
     /// Open an existing vault without the DEK (locked). Fails if the file does not exist.
     pub fn open_locked(path: impl Into<PathBuf>) -> Result<Self, VaultError> {
         let path = path.into();
-        let bytes = fs::read(&path).map_err(|source| VaultError::ReadFile {
+        let bytes = read_bounded(&path, MAX_VAULT_BYTES).map_err(|source| VaultError::ReadFile {
             path: path.clone(),
             source,
         })?;
@@ -418,6 +421,31 @@ impl Vault {
     }
 }
 
+/// Reads the regular file at `path` (symlinks are followed), refusing more than `max_bytes`.
+///
+/// The type is checked before opening, so a FIFO never blocks the open, and again on the open
+/// file, in case `path` was swapped in between. The read itself is capped, so a file that grows
+/// cannot exceed the limit either.
+fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if !fs::metadata(path)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the file is larger than {max_bytes} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Atomically write `bytes` to `path`: temp file in the same directory, `sync_all`, rename over the
 /// destination, created `0600`. Mirrors `conduit-core::storage::atomic_write_json`.
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
@@ -495,6 +523,61 @@ mod tests {
         assert_eq!(&vault.get_secret(&id).unwrap()[..], b"private");
 
         let _ = fs::remove_file(&path);
+    }
+
+    /// The I/O error `open_locked` reports for `path`.
+    fn read_error(path: &Path) -> io::Error {
+        match Vault::open_locked(path) {
+            Err(VaultError::ReadFile { path: reported, source }) => {
+                assert_eq!(reported, path);
+                source
+            }
+            other => panic!("expected ReadFile, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_locked_refuses_an_oversized_file() {
+        let path = tmp_vault("oversized");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        // Sparse: takes no disk space.
+        fs::File::create(&path).unwrap().set_len(MAX_VAULT_BYTES + 1).unwrap();
+        let err = read_error(&path);
+        assert!(err.to_string().contains("larger than"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_locked_refuses_a_directory() {
+        let dir = tmp_vault("directory");
+        fs::create_dir_all(&dir).unwrap();
+        let err = read_error(&dir);
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_locked_refuses_a_device() {
+        let err = read_error(Path::new("/dev/zero"));
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn open_locked_reports_a_missing_file_as_not_found() {
+        assert_eq!(read_error(&tmp_vault("missing")).kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn bounded_read_accepts_the_limit_and_refuses_one_byte_more() {
+        let path = tmp_vault("limit");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        fs::write(&path, b"12345678").unwrap();
+        assert_eq!(read_bounded(&path, 8).unwrap(), b"12345678");
+        assert!(read_bounded(&path, 7).is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

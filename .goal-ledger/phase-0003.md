@@ -1,6 +1,6 @@
 # phase-0003 — Bind vaulted secrets to endpoint tuple in External TOML merge and bound file reads (F-17, F-28)
 
-- Status: ongoing
+- Status: done
 - Owner: executor
 - Depends on: phase-0002
 - Goal: Require `(kind, host, port, username)` to match before preserving vaulted passwords in `merge_external_toml`, and replace unbounded / TOCTOU file reads with pre- and post-open regular-file `File::take(MAX + 1)` reads across runtime, vault, and Tauri controllers.
@@ -18,10 +18,10 @@
 - Out: `crates/conduit-core/**`, `crates/conduit-openssh/**`, `src-tauri/src/controller/keys.rs`, `Cargo.toml`, `DOX.md`
 
 ## Sub-tasks
-1. [todo] In `crates/conduit-runtime/src/toml_watcher.rs`, update `merge_external_toml` so `current`'s `UpstreamPasswordSource::Vault(secret)` is preserved ONLY when `p.name == profile.name && p.kind == profile.kind && p.host == profile.host && p.port == profile.port && p.username == profile.username`, update `merge_keeps_app_fields_and_vaulted_passwords` to use matching `10.0.0.2:3128`, and add unit tests confirming that changing `host`, `port`, `kind`, or `username` drops the vaulted password — done when: `cargo test -p conduit-runtime --locked toml_watcher::tests::merge` exits 0.
-2. [todo] In `crates/conduit-runtime/src/toml_watcher.rs`, add a 4 MiB bounded regular-file reader helper (pre-open `is_file()`, open `File`, post-open `is_file()`, `File::take(MAX + 1)`), use it in both `spawn_toml_watcher` (replacing `std::fs::read(&path)`) and `read_external_toml` (replacing `std::fs::read_to_string(path)`), and add unit tests covering oversized files, directories, and (on Unix) `/dev/zero` — done when: `cargo test -p conduit-runtime --locked toml_watcher` exits 0.
-3. [todo] In `crates/conduit-vault/src/store.rs`, replace `fs::read(&path)` in `Vault::open_locked` with a 64 MiB bounded regular-file reader (pre-open `is_file()`, open `File`, post-open `is_file()`, `File::take(MAX + 1)`), mapping errors cleanly to `VaultError::ReadFile`, and add unit tests for an oversized sparse file, a directory, and (on Unix) `/dev/zero` — done when: `cargo test -p conduit-vault --locked` exits 0.
-4. [todo] In `src-tauri/src/controller/export.rs`, `src-tauri/src/controller/import_export.rs`, and `src-tauri/src/controller/hosts.rs`, add a `pub(super) fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, AppError>` helper (in `import_export.rs` or `export.rs`) performing pre-open `is_file()`, `File::open`, post-open `file.metadata()?.is_file()`, and `file.take(max_bytes + 1).read_to_end(...)`, wire it into `export.rs::import_config` (`MAX_IMPORT_BYTES`, preserving the `"this file is too large to be a config export"` message for oversized files), `import_export.rs::read_text` (16 MiB), and `hosts.rs::import_known_host_from_file` (4 MiB), and add unit tests covering oversized files, directories, and (on Unix) `/dev/zero` across all three entry points — done when: `cargo test -p rusty-conduit-gui --locked` exits 0.
+1. [done] In `crates/conduit-runtime/src/toml_watcher.rs`, update `merge_external_toml` so `current`'s `UpstreamPasswordSource::Vault(secret)` is preserved ONLY when `p.name == profile.name && p.kind == profile.kind && p.host == profile.host && p.port == profile.port && p.username == profile.username`, update `merge_keeps_app_fields_and_vaulted_passwords` to use matching `10.0.0.2:3128`, and add unit tests confirming that changing `host`, `port`, `kind`, or `username` drops the vaulted password — done when: `cargo test -p conduit-runtime --locked toml_watcher::tests::merge` exits 0.
+2. [done] In `crates/conduit-runtime/src/toml_watcher.rs`, add a 4 MiB bounded regular-file reader helper (pre-open `is_file()`, open `File`, post-open `is_file()`, `File::take(MAX + 1)`), use it in both `spawn_toml_watcher` (replacing `std::fs::read(&path)`) and `read_external_toml` (replacing `std::fs::read_to_string(path)`), and add unit tests covering oversized files, directories, and (on Unix) `/dev/zero` — done when: `cargo test -p conduit-runtime --locked toml_watcher` exits 0.
+3. [done] In `crates/conduit-vault/src/store.rs`, replace `fs::read(&path)` in `Vault::open_locked` with a 64 MiB bounded regular-file reader (pre-open `is_file()`, open `File`, post-open `is_file()`, `File::take(MAX + 1)`), mapping errors cleanly to `VaultError::ReadFile`, and add unit tests for an oversized sparse file, a directory, and (on Unix) `/dev/zero` — done when: `cargo test -p conduit-vault --locked` exits 0.
+4. [done] In `src-tauri/src/controller/export.rs`, `src-tauri/src/controller/import_export.rs`, and `src-tauri/src/controller/hosts.rs`, add a `pub(super) fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, AppError>` helper (in `import_export.rs` or `export.rs`) performing pre-open `is_file()`, `File::open`, post-open `file.metadata()?.is_file()`, and `file.take(max_bytes + 1).read_to_end(...)`, wire it into `export.rs::import_config` (`MAX_IMPORT_BYTES`, preserving the `"this file is too large to be a config export"` message for oversized files), `import_export.rs::read_text` (16 MiB), and `hosts.rs::import_known_host_from_file` (4 MiB), and add unit tests covering oversized files, directories, and (on Unix) `/dev/zero` across all three entry points — done when: `cargo test -p rusty-conduit-gui --locked` exits 0.
 
 ## Verify
 ```sh
@@ -34,6 +34,16 @@ cargo test -p conduit-runtime -p conduit-vault -p rusty-conduit-gui --locked && 
 
 ## Log
 - (append-only, one line per event)
+- sub-task 1: `merge_external_toml` keeps a vaulted password only when name, kind, host, port, and username all match; fixture moved to 10.0.0.2:3128; 6 merge regression tests added
+- sub-task 2: added `read_bounded` (4 MiB) to toml_watcher.rs and used it in `spawn_toml_watcher` and `read_external_toml`; 7 tests added (limit boundary, oversized, directory, /dev/zero, invalid UTF-8, watcher oversized and /dev/zero)
+- sub-task 3: added `read_bounded` (64 MiB) to store.rs and used it in `Vault::open_locked`, errors mapped to `VaultError::ReadFile`; 5 tests added (oversized sparse file, directory, /dev/zero, missing file, limit boundary)
+- sub-task 4: added `read_bounded_file` and `read_bounded_text` to import_export.rs; used by `import_config` (64 MiB, message kept), `read_text` (16 MiB), and `import_known_host_from_file` (4 MiB); 4 tests added across the three files
+- Verify passed; phase done. Test and clippy halves of the Verify block were run concurrently, each with its own exit code
 
 ## Evidence
 - (append-only: command → observed result)
+- `cargo test -p conduit-runtime --locked toml_watcher::tests::merge` → exit 0; 8 passed, 0 failed (host, port, kind, username changed/removed all drop the secret)
+- `cargo test -p conduit-runtime --locked toml_watcher` → exit 0; 20 passed, 0 failed
+- `cargo test -p conduit-vault --locked` → exit 0; 68 passed, 0 failed, 2 ignored (already ignored before this phase)
+- `cargo test -p rusty-conduit-gui --locked` → exit 0; 193 passed, 0 failed (187 unit, 6 secret_leak_scan)
+- Verify: `cargo test -p conduit-runtime -p conduit-vault -p rusty-conduit-gui --locked` → exit 0; 396 passed, 0 failed, 2 ignored (pre-existing). `cargo clippy -p conduit-runtime -p conduit-vault -p rusty-conduit-gui --all-targets --locked -- -D warnings` → exit 0

@@ -10,10 +10,12 @@
 //!
 //! [`merge_external_toml`] folds a parsed file into the running [`Proxy`], keeping the app-owned
 //! fields (`id`, `name`, `source`, `autostart`, `enabled`, `mitm`) and the vaulted password of
-//! every profile whose name still matches. Inline passwords in the file are never kept.
+//! every profile whose name, kind, host, port, and username still match. Inline passwords in the file are never kept.
 
 use std::future::Future;
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,6 +33,8 @@ pub const MIN_DEBOUNCE_MS: u64 = 250;
 pub const MAX_DEBOUNCE_MS: u64 = 10_000;
 /// A burst of events is coalesced for at most this many windows after its first event.
 pub const MAX_WAIT_WINDOWS: u32 = 4;
+/// Largest linked file that is read.
+const MAX_TOML_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The poll window for a requested `debounce_ms`.
 pub fn clamp_debounce(debounce_ms: u64) -> Duration {
@@ -96,6 +100,31 @@ fn start_watcher(dir: &Path, name: OsString, window: Duration, tx: mpsc::Unbound
     Ok(watcher)
 }
 
+/// Reads the regular file at `path` (symlinks are followed), refusing more than `max_bytes`.
+///
+/// The type is checked before opening, so a FIFO never blocks the open, and again on the open
+/// file, in case `path` was swapped in between. The read itself is capped, so a file that grows
+/// cannot exceed the limit either.
+fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the file is larger than {max_bytes} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Watches `path`, calling `on_event` for every settled change. The first read counts as a
 /// change, so a file edited while nothing watched it is still applied. `on_event` runs on the
 /// watcher task; events that arrive meanwhile are coalesced into the next read.
@@ -152,7 +181,7 @@ where
             }
             pending = false;
             while rx.try_recv().is_ok() {}
-            match std::fs::read(&path) {
+            match read_bounded(&path, MAX_TOML_BYTES) {
                 Ok(bytes) => {
                     failing = false;
                     if last_bytes.as_ref() != Some(&bytes) {
@@ -182,8 +211,9 @@ pub struct ExternalTomlMerge {
 
 /// Folds an imported `rusty-conduit-switch` file into `current`: listeners, network, profiles,
 /// routing, filter, `socks_block_web`, and logging come from the file; everything else stays.
-/// A profile with no password source in the file keeps `current`'s vaulted password when the
-/// names match. Inline passwords are dropped here (the extracted secrets are zeroized), never
+/// A profile with no password source in the file keeps `current`'s vaulted password only when its
+/// name, kind, host, port, and username all match, so an edited file cannot send the password to
+/// another upstream. Inline passwords are dropped here (the extracted secrets are zeroized), never
 /// stored.
 pub fn merge_external_toml(current: &Proxy, imported: SwitchTomlImport) -> ExternalTomlMerge {
     let SwitchTomlImport { proxy: file, extracted_secrets, mut warnings } = imported;
@@ -204,7 +234,13 @@ pub fn merge_external_toml(current: &Proxy, imported: SwitchTomlImport) -> Exter
         let vaulted = current
             .profiles
             .iter()
-            .find(|p| p.name == profile.name)
+            .find(|p| {
+                p.name == profile.name
+                    && p.kind == profile.kind
+                    && p.host == profile.host
+                    && p.port == profile.port
+                    && p.username == profile.username
+            })
             .and_then(|p| match &p.password {
                 Some(UpstreamPasswordSource::Vault(secret)) => Some(secret.clone()),
                 _ => None,
@@ -244,7 +280,8 @@ pub fn merge_external_toml_text(current: &Proxy, text: &str) -> Result<ExternalT
 
 /// Reads the linked file at `path` and folds it into `current`.
 pub fn read_external_toml(current: &Proxy, path: &Path) -> Result<ExternalTomlMerge, String> {
-    let text = std::fs::read_to_string(path)
+    let text = read_bounded(path, MAX_TOML_BYTES)
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.utf8_error())))
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     merge_external_toml_text(current, &text)
 }
@@ -301,8 +338,8 @@ target = "corp"
             profiles: vec![UpstreamProfile {
                 name: "corp".into(),
                 kind: UpstreamKind::Http,
-                host: Some("old".into()),
-                port: Some(1),
+                host: Some("10.0.0.2".into()),
+                port: Some(3128),
                 username: None,
                 password: Some(UpstreamPasswordSource::Vault(secret.clone())),
                 bypass: Vec::new(),
@@ -325,6 +362,76 @@ target = "corp"
         assert!(!format!("{p:?}{:?}", merged.warnings).contains("inline-canary"));
     }
 
+    /// `V1`'s `corp` profile with a username and a vaulted password.
+    fn proxy_with_vaulted_corp(secret: &SecretRef) -> Proxy {
+        Proxy {
+            profiles: vec![UpstreamProfile {
+                name: "corp".into(),
+                kind: UpstreamKind::Http,
+                host: Some("10.0.0.2".into()),
+                port: Some(3128),
+                username: Some("alice".into()),
+                password: Some(UpstreamPasswordSource::Vault(secret.clone())),
+                bypass: Vec::new(),
+                color: None,
+            }],
+            ..Proxy::default()
+        }
+    }
+
+    fn corp_toml(kind: &str, host: &str, port: u16, username: Option<&str>) -> String {
+        let username = username.map(|u| format!("username = \"{u}\"\n")).unwrap_or_default();
+        format!("[profiles.corp]\ntype = \"{kind}\"\nhost = \"{host}\"\nport = {port}\n{username}")
+    }
+
+    /// The `corp` password after merging `text` into [`proxy_with_vaulted_corp`].
+    fn merged_corp_password(secret: &SecretRef, text: &str) -> Option<UpstreamPasswordSource> {
+        let merged = merge_external_toml_text(&proxy_with_vaulted_corp(secret), text).unwrap();
+        merged.proxy.profiles.iter().find(|p| p.name == "corp").unwrap().password.clone()
+    }
+
+    #[test]
+    fn merge_keeps_the_vaulted_password_of_an_unchanged_endpoint() {
+        let secret = SecretRef::new();
+        let same = corp_toml("http", "10.0.0.2", 3128, Some("alice"));
+        assert_eq!(merged_corp_password(&secret, &same), Some(UpstreamPasswordSource::Vault(secret)));
+    }
+
+    #[test]
+    fn merge_drops_the_vaulted_password_when_the_host_changes() {
+        let text = corp_toml("http", "evil.example", 3128, Some("alice"));
+        assert_eq!(merged_corp_password(&SecretRef::new(), &text), None);
+    }
+
+    #[test]
+    fn merge_drops_the_vaulted_password_when_the_port_changes() {
+        let text = corp_toml("http", "10.0.0.2", 3129, Some("alice"));
+        assert_eq!(merged_corp_password(&SecretRef::new(), &text), None);
+    }
+
+    #[test]
+    fn merge_drops_the_vaulted_password_when_the_kind_changes() {
+        let text = corp_toml("socks5", "10.0.0.2", 3128, Some("alice"));
+        assert_eq!(merged_corp_password(&SecretRef::new(), &text), None);
+    }
+
+    #[test]
+    fn merge_drops_the_vaulted_password_when_the_username_changes() {
+        for username in [Some("mallory"), None] {
+            let text = corp_toml("http", "10.0.0.2", 3128, username);
+            assert_eq!(merged_corp_password(&SecretRef::new(), &text), None, "{username:?}");
+        }
+    }
+
+    #[test]
+    fn merge_drops_the_vaulted_password_of_a_moved_profile_with_an_inline_one() {
+        let text = corp_toml("http", "evil.example", 3128, Some("alice")) + "password = \"inline-canary\"\n";
+        let merged = merge_external_toml_text(&proxy_with_vaulted_corp(&SecretRef::new()), &text).unwrap();
+        assert_eq!(merged.proxy.profiles[0].password, None);
+        assert!(merged.warnings.iter().any(|w| w.contains("`corp`") && w.contains("import the file")));
+        assert!(!format!("{:?}{:?}", merged.proxy, merged.warnings).contains("inline-canary"));
+    }
+
     #[test]
     fn merge_takes_socks_block_web_from_the_file() {
         let current = Proxy { socks_block_web: true, ..Proxy::default() };
@@ -339,6 +446,54 @@ target = "corp"
     fn invalid_text_is_an_error() {
         let err = merge_external_toml_text(&Proxy::default(), "http_port = [").unwrap_err();
         assert!(err.contains("rusty-conduit-switch"), "{err}");
+    }
+
+    /// A sparse file of `len` bytes.
+    fn sparse_file(len: u64) -> PathBuf {
+        let path = temp_file("");
+        File::options().write(true).open(&path).unwrap().set_len(len).unwrap();
+        path
+    }
+
+    #[test]
+    fn bounded_read_accepts_the_limit_and_refuses_one_byte_more() {
+        let path = temp_file("12345678");
+        assert_eq!(read_bounded(&path, 8).unwrap(), b"12345678");
+        let err = read_bounded(&path, 7).unwrap_err();
+        assert!(err.to_string().contains("larger than 7 bytes"), "{err}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn read_external_toml_refuses_an_oversized_file() {
+        let path = sparse_file(MAX_TOML_BYTES + 1);
+        let err = read_external_toml(&Proxy::default(), &path).unwrap_err();
+        assert!(err.contains("cannot read") && err.contains("larger than"), "{err}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn read_external_toml_refuses_a_directory() {
+        let path = temp_file("");
+        let err = read_external_toml(&Proxy::default(), path.parent().unwrap()).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_external_toml_refuses_a_device() {
+        let err = read_external_toml(&Proxy::default(), Path::new("/dev/zero")).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn read_external_toml_refuses_invalid_utf8() {
+        let path = temp_file("");
+        std::fs::write(&path, b"a = \"\xff\"\n").unwrap();
+        let err = read_external_toml(&Proxy::default(), &path).unwrap_err();
+        assert!(err.contains("cannot read"), "{err}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     async fn wait(rx: &mut mpsc::UnboundedReceiver<TomlWatchEvent>) -> TomlWatchEvent {
@@ -399,6 +554,29 @@ target = "corp"
         std::fs::write(&staged, "a = 4\n").unwrap();
         std::fs::rename(&staged, &path).unwrap();
         assert_eq!(wait(&mut rx).await, TomlWatchEvent::Changed(b"a = 4\n".to_vec()));
+        handle.cancel();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn watcher_reports_an_oversized_file_as_unreadable() {
+        let path = sparse_file(MAX_TOML_BYTES + 1);
+        let (handle, mut rx) = channel_watcher(path.clone());
+        let event = wait(&mut rx).await;
+        assert!(matches!(&event, TomlWatchEvent::Unreadable(e) if e.contains("larger than")), "{event:?}");
+        handle.cancel();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watcher_reports_a_device_as_unreadable() {
+        let path = temp_file("");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+        let (handle, mut rx) = channel_watcher(path.clone());
+        let event = wait(&mut rx).await;
+        assert!(matches!(&event, TomlWatchEvent::Unreadable(e) if e.contains("not a regular file")), "{event:?}");
         handle.cancel();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
