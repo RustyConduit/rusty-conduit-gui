@@ -32,10 +32,10 @@
 - [todo] phase-0006 — Update affected DOX docs and run full workspace verification
 
 ## Handoff
-- Current position: phase-0002 done
-- Next role: planner
-- Next action: review phase-0002 and continue
-- Last verified evidence: phase-0002 Verify block exit 0 (conduit-openssh 66+7, clippy clean)
+- Current position: phase-0003 delegated
+- Next role: executor
+- Next action: execute phase-0003
+- Last verified evidence: planner verified phase-0002 Verify block exit 0 (conduit-openssh 66 unit + 7 loopback, clippy -D warnings)
 - Blockers: none
 
 ## Review
@@ -51,3 +51,4 @@
 - phase-0001 done; its Verify block exits 0
 - planner accepted phase-0001 and delegated phase-0002 to herdr-subagent claude (opus, effort=high)
 - phase-0002 done; its Verify block exits 0
+- planner accepted phase-0002 and delegated phase-0003 to herdr-subagent claude (opus, effort=high)
