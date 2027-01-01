@@ -12,6 +12,10 @@
 //! read from an environment variable or file) survives only where the same Proxy (or Profile
 //! Library entry) already sends it to the same upstream.
 //!
+//! Whoever wrote a file also knows its passphrase, so encryption says nothing about its settings.
+//! No import, plain or encrypted, may choose a program to run, its arguments, or a file or
+//! environment variable to use: see `neutralize_untrusted_paths`.
+//!
 //! Format version 2 adds Tunnels, Proxies, the Profile Library, and vaulted upstream
 //! passwords. A version 1 file still imports; its v0.1.0 sessions go through the §6.4
 //! migration into Tunnels and Proxies first.
@@ -185,6 +189,11 @@ pub struct ImportSummary {
     pub known_hosts_updated: usize,
     /// Credential references dropped because they could not be trusted or resolved.
     pub credentials_removed: usize,
+    /// Settings reset because they name a program, its arguments, a file, or an environment
+    /// variable that this install does not already use in the same place.
+    pub settings_stripped: usize,
+    /// One line for each of them, with the value it had.
+    pub stripped_notices: Vec<String>,
 }
 
 fn not_an_export() -> AppError {
@@ -261,6 +270,9 @@ fn referenced_records(config: &AppConfig) -> BTreeSet<String> {
 /// an old schema, or a v0.2 beta) are validated, then migrated into Tunnels and Proxies, so
 /// nothing after this sees a session.
 /// `current_tunnels` are the Tunnels this install already has, which imported Proxies may use.
+///
+/// Extra `ssh` arguments are not checked here: [`neutralize_untrusted_paths`] removes all but
+/// those already saved, so an old backup with flags that are now refused still imports.
 fn prepare(config: &mut AppConfig, current_tunnels: &[TunnelId]) -> Result<(), AppError> {
     if config.schema_version > SCHEMA_VERSION {
         return Err(AppError::Invalid(format!(
@@ -296,7 +308,9 @@ fn prepare(config: &mut AppConfig, current_tunnels: &[TunnelId]) -> Result<(), A
                 return Err(AppError::Invalid(format!("duplicate hop id {:?}", hop.hop_id)));
             }
         }
+        let extra_args = std::mem::take(&mut session.openssh.extra_args);
         validate(session)?;
+        session.openssh.extra_args = extra_args;
     }
     let mut host_ids = HashSet::new();
     for host in &mut config.hosts {
@@ -349,7 +363,9 @@ fn prepare_v2(config: &mut AppConfig, current_tunnels: &[TunnelId]) -> Result<()
         if !tunnel.openssh.ssh_socks_bind.is_loopback() {
             tunnel.openssh.ssh_socks_bind = OpenSshOptions::default().ssh_socks_bind;
         }
+        let extra_args = std::mem::take(&mut tunnel.openssh.extra_args);
         validate_tunnel(tunnel)?;
+        tunnel.openssh.extra_args = extra_args;
     }
     let known: Vec<TunnelId> =
         tunnel_ids.iter().chain(current_tunnels).copied().collect::<HashSet<_>>().into_iter().collect();
@@ -402,21 +418,25 @@ fn strip_hop(hop: &mut HopEntry, trusted: Option<&HopEntry>) -> usize {
     strip_host(&mut hop.host, trusted.map(|t| &t.host))
 }
 
-/// Keeps an upstream password (vaulted, env, or file) only when `trusted` holds a profile of
-/// the same name that already sends that same password to the same upstream.
-fn strip_upstream(profile: &mut UpstreamProfile, trusted: &[UpstreamProfile]) -> usize {
-    if profile.password.is_none() {
-        return 0;
-    }
-    let keep = trusted.iter().any(|t| {
+/// Whether `trusted` holds a profile of the same name that already sends the same password
+/// (vaulted, env, or file) to the same upstream.
+fn holds_password(trusted: &[UpstreamProfile], profile: &UpstreamProfile) -> bool {
+    trusted.iter().any(|t| {
         t.name == profile.name
             && t.kind == profile.kind
             && t.host == profile.host
             && t.port == profile.port
             && t.username == profile.username
             && t.password == profile.password
-    });
-    if keep {
+    })
+}
+
+/// Keeps an upstream password only when [`holds_password`].
+fn strip_upstream(profile: &mut UpstreamProfile, trusted: &[UpstreamProfile]) -> usize {
+    if profile.password.is_none() {
+        return 0;
+    }
+    if holds_password(trusted, profile) {
         0
     } else {
         profile.password = None;
@@ -475,38 +495,104 @@ fn strip_untrusted_credentials(incoming: &mut AppConfig, current: &AppConfig) ->
     removed
 }
 
-fn neutralize_ssh_bin(openssh: &mut OpenSshOptions, trusted: Option<&OpenSshOptions>) {
-    if trusted.map(|t| t.ssh_bin.as_str()) != Some(openssh.ssh_bin.as_str()) {
-        openssh.ssh_bin = DEFAULT_SSH_BIN.into();
+fn neutralize_openssh(
+    openssh: &mut OpenSshOptions,
+    trusted: Option<&OpenSshOptions>,
+    owner: &str,
+    notices: &mut Vec<String>,
+) {
+    if openssh.ssh_bin != DEFAULT_SSH_BIN
+        && trusted.map(|t| t.ssh_bin.as_str()) != Some(openssh.ssh_bin.as_str())
+    {
+        let bin = std::mem::replace(&mut openssh.ssh_bin, DEFAULT_SSH_BIN.into());
+        notices.push(format!("{owner}: the ssh program {bin:?} was reset to {DEFAULT_SSH_BIN:?}"));
+    }
+    if !openssh.extra_args.is_empty() && trusted.map(|t| &t.extra_args) != Some(&openssh.extra_args) {
+        let args = std::mem::take(&mut openssh.extra_args);
+        notices.push(format!("{owner}: the extra ssh arguments {args:?} were removed"));
     }
 }
 
-fn neutralize_logging(logging: &mut LoggingConfig, trusted: Option<&LoggingConfig>) {
-    if trusted.and_then(|l| l.http_access_log.as_ref()) != logging.http_access_log.as_ref() {
-        logging.http_access_log = None;
-    }
-    if trusted.and_then(|l| l.socks_log.as_ref()) != logging.socks_log.as_ref() {
-        logging.socks_log = None;
+fn neutralize_logging(
+    logging: &mut LoggingConfig,
+    trusted: Option<&LoggingConfig>,
+    owner: &str,
+    notices: &mut Vec<String>,
+) {
+    for (label, path, trusted) in [
+        ("HTTP access log", &mut logging.http_access_log, trusted.map(|l| &l.http_access_log)),
+        ("SOCKS log", &mut logging.socks_log, trusted.map(|l| &l.socks_log)),
+    ] {
+        if path.is_some() && trusted != Some(&*path) {
+            if let Some(path) = path.take() {
+                notices.push(format!("{owner}: the {label} {path:?} was removed"));
+            }
+        }
     }
 }
 
-/// Resets paths a plain file could use to run a chosen program or overwrite a chosen file,
-/// unless the Tunnel or Proxy with the same id already holds that exact value.
-/// The same goes for a Proxy's External TOML link, which would read a chosen file: it falls
-/// back to the managed config unless the Proxy with the same id already links that file.
-fn neutralize_untrusted_paths(incoming: &mut AppConfig, current: &AppConfig) {
+/// Removes a password read from a file or an environment variable unless [`holds_password`].
+/// Vaulted ones are left to [`strip_untrusted_credentials`] or the bundle's own records.
+fn neutralize_password_source(
+    profile: &mut UpstreamProfile,
+    trusted: &[UpstreamProfile],
+    owner: &str,
+    notices: &mut Vec<String>,
+) {
+    let source = match &profile.password {
+        Some(UpstreamPasswordSource::File(path)) => format!("the password file {path:?}"),
+        Some(UpstreamPasswordSource::Env(var)) => format!("the password variable {var:?}"),
+        Some(UpstreamPasswordSource::Vault(_)) | None => return,
+    };
+    if !holds_password(trusted, profile) {
+        profile.password = None;
+        notices.push(format!("{owner}: {source} of upstream {:?} was removed", profile.name));
+    }
+}
+
+/// Resets what a file could use to run a chosen program, pass it chosen arguments, overwrite a
+/// chosen file, or send a chosen file or environment variable to an upstream, unless the Tunnel,
+/// Proxy, or library profile it belongs to already holds that exact value. The same goes for a
+/// Proxy's External TOML link, which would read a chosen file: it falls back to the managed config
+/// unless the Proxy with the same id already links that file.
+///
+/// Returns one line for each setting reset. Items that `replace` leaves out of the merge are
+/// not touched, so nothing is reported for them.
+fn neutralize_untrusted_paths(incoming: &mut AppConfig, current: &AppConfig, replace: bool) -> Vec<String> {
+    let mut notices = Vec::new();
     for tunnel in &mut incoming.tunnels {
         let existing = current.tunnels.iter().find(|t| t.id == tunnel.id);
-        neutralize_ssh_bin(&mut tunnel.openssh, existing.map(|e| &e.openssh));
-        neutralize_logging(&mut tunnel.logging, existing.map(|e| &e.logging));
+        if existing.is_some() && !replace {
+            continue;
+        }
+        let owner = format!("Tunnel {:?}", tunnel.name);
+        neutralize_openssh(&mut tunnel.openssh, existing.map(|e| &e.openssh), &owner, &mut notices);
+        neutralize_logging(&mut tunnel.logging, existing.map(|e| &e.logging), &owner, &mut notices);
     }
     for proxy in &mut incoming.proxies {
         let existing = current.proxies.iter().find(|p| p.id == proxy.id);
-        neutralize_logging(&mut proxy.logging, existing.map(|e| &e.logging));
-        if proxy.source != SourceMode::Managed && existing.map(|e| &e.source) != Some(&proxy.source) {
-            proxy.source = SourceMode::Managed;
+        if existing.is_some() && !replace {
+            continue;
+        }
+        let owner = format!("Proxy {:?}", proxy.name);
+        neutralize_logging(&mut proxy.logging, existing.map(|e| &e.logging), &owner, &mut notices);
+        if existing.map(|e| &e.source) != Some(&proxy.source) {
+            if let SourceMode::ExternalToml { path, .. } = std::mem::take(&mut proxy.source) {
+                notices.push(format!("{owner}: the link to the External TOML file {path:?} was removed"));
+            }
+        }
+        let trusted = existing.map_or(&[][..], |e| e.profiles.as_slice());
+        for profile in &mut proxy.profiles {
+            neutralize_password_source(profile, trusted, &owner, &mut notices);
         }
     }
+    for profile in &mut incoming.profile_library {
+        if !replace && current.profile_library.iter().any(|e| e.name == profile.name) {
+            continue;
+        }
+        neutralize_password_source(profile, &current.profile_library, "Profile Library", &mut notices);
+    }
+    notices
 }
 
 /// What an import changed, to hand to the runtime managers.
@@ -923,10 +1009,12 @@ impl AppController {
         incoming.keys.clear();
         incoming.mitm_cas.clear();
         let (summary, changed) = self.mutate_config(move |config| {
+            let stripped = neutralize_untrusted_paths(&mut incoming, config, replace);
             let removed = strip_untrusted_credentials(&mut incoming, config);
-            neutralize_untrusted_paths(&mut incoming, config);
             let (mut summary, changed) = merge(config, incoming, replace);
             summary.credentials_removed += removed;
+            summary.settings_stripped = stripped.len();
+            summary.stripped_notices = stripped;
             Ok((summary, changed))
         })?;
         self.sync_imported(changed);
@@ -1002,8 +1090,11 @@ impl AppController {
                         config.mitm_cas.push(meta);
                     }
                 }
+                let stripped = neutralize_untrusted_paths(&mut incoming, config, replace);
                 let (mut summary, changed) = merge(config, incoming, replace);
                 summary.credentials_removed += removed;
+                summary.settings_stripped = stripped.len();
+                summary.stripped_notices = stripped;
                 Ok((summary, changed))
             })
         });
@@ -1731,22 +1822,159 @@ mod tests {
         assert_eq!(tun.logging.socks_log, None);
     }
 
+    /// Gives every item of [`seed`] and [`seed_v2`] each setting an import must not choose, and
+    /// returns the values.
+    async fn set_untrusted(c: &AppController, files: &TempDir, v2: &SeedV2) -> Vec<String> {
+        let toml = files.path().join("linked.toml");
+        fs::write(&toml, "http_port = 1\n").unwrap();
+        let mut config = c.config_snapshot();
+        for tunnel in &mut config.tunnels {
+            tunnel.openssh.ssh_bin = TRUSTED_SSH.into();
+            tunnel.openssh.extra_args = vec!["-v".into(), "-oCompression=yes".into()];
+            tunnel.logging.http_access_log = Some("/var/tmp/t-http.log".into());
+            tunnel.logging.socks_log = Some("/var/tmp/t-socks.log".into());
+            c.upsert_tunnel(tunnel.clone()).unwrap();
+        }
+        let proxy = config.proxies.iter_mut().find(|p| p.id == v2.proxy).unwrap();
+        proxy.logging.http_access_log = Some("/var/tmp/p-http.log".into());
+        proxy.logging.socks_log = Some("/var/tmp/p-socks.log".into());
+        proxy.source = SourceMode::ExternalToml { path: toml.clone(), debounce_ms: 500 };
+        proxy.profiles.extend([
+            upstream_profile("from-file", Some(UpstreamPasswordSource::File("/etc/p-secret".into()))),
+            upstream_profile("from-env", Some(UpstreamPasswordSource::Env("P_SECRET".into()))),
+        ]);
+        c.upsert_proxy(proxy.clone()).await.unwrap();
+        for (name, source) in [
+            ("lib-file", UpstreamPasswordSource::File("/etc/l-secret".into())),
+            ("lib-env", UpstreamPasswordSource::Env("L_SECRET".into())),
+        ] {
+            c.upsert_library_profile(upstream_profile(name, Some(source))).unwrap();
+        }
+        [
+            TRUSTED_SSH, "-oCompression=yes", "/var/tmp/t-http.log", "/var/tmp/t-socks.log",
+            "/var/tmp/p-http.log", "/var/tmp/p-socks.log", "/etc/p-secret", "P_SECRET", "/etc/l-secret",
+            "L_SECRET",
+        ]
+        .map(String::from)
+        .into_iter()
+        .chain([toml.to_str().unwrap().replace('\\', "\\\\")])
+        .collect()
+    }
+
+    /// Plain, encrypted without secrets, and encrypted with secrets: none may bring a program, its
+    /// arguments, a file, or an environment variable to an install that does not use it already.
     #[tokio::test]
-    async fn export_encrypted_import_preserves_paths() {
+    async fn no_import_brings_programs_paths_or_variables_to_another_install() {
         let source_dir = TempDir::new();
         let c = unlocked(&source_dir).await;
         let seeded = seed(&c);
-        set_paths(&c, seeded.tunnel);
-        let path = bundle(&c, &source_dir);
+        let v2 = seed_v2(&c, &seeded).await;
+        let values = set_untrusted(&c, &source_dir, &v2).await;
+        let before = c.config_snapshot();
+        let plain = source_dir.path().join("plain.json");
+        c.export_config(&plain, false, None).unwrap();
+        let config_only = source_dir.path().join("config-only.json");
+        c.export_config(&config_only, false, pass()).unwrap();
+        let with_secrets = bundle(&c, &source_dir);
 
+        for (path, passphrase) in [(&plain, None), (&config_only, pass()), (&with_secrets, pass())] {
+            let shown = path.display();
+            let target_dir = TempDir::new();
+            let t = unlocked(&target_dir).await;
+            let summary = t.import_config(path, passphrase, false).unwrap();
+            let config = t.config_snapshot();
+            assert_eq!((config.tunnels.len(), config.proxies.len()), (2, 1), "{shown}");
+            for tunnel in &config.tunnels {
+                assert_eq!(tunnel.openssh.ssh_bin, "ssh", "{shown}");
+                assert!(tunnel.openssh.extra_args.is_empty(), "{shown}");
+                assert_eq!(tunnel.logging, LoggingConfig::default(), "{shown}");
+            }
+            let proxy = &config.proxies[0];
+            assert_eq!(proxy.logging, LoggingConfig::default(), "{shown}");
+            assert_eq!(proxy.source, SourceMode::Managed, "{shown}");
+            let chosen = |p: &UpstreamProfile| {
+                matches!(p.password, Some(UpstreamPasswordSource::File(_) | UpstreamPasswordSource::Env(_)))
+            };
+            assert!(!all_upstream_profiles(&config).any(chosen), "{shown}");
+            let saved = serde_json::to_string(&config).unwrap();
+            for value in &values {
+                assert!(!saved.contains(value.as_str()), "{shown}: {value} was imported");
+                assert!(
+                    summary.stripped_notices.iter().any(|n| n.contains(value.as_str())),
+                    "{shown}: {value} is not reported: {:?}",
+                    summary.stripped_notices
+                );
+            }
+            // Four per Tunnel, five for the Proxy, and two in the library.
+            assert_eq!(summary.settings_stripped, 15, "{shown}");
+            assert_eq!(summary.stripped_notices.len(), 15, "{shown}");
+        }
+
+        // The install that already uses them keeps them, and hears of nothing.
+        for (path, passphrase) in [(&plain, None), (&config_only, pass()), (&with_secrets, pass())] {
+            for replace in [false, true] {
+                let passphrase = passphrase.as_ref().and_then(|_| pass());
+                let summary = c.import_config(path, passphrase, replace).unwrap();
+                assert_eq!(summary.settings_stripped, 0, "{}: {:?}", path.display(), summary.stripped_notices);
+                assert_eq!(c.config_snapshot(), before, "{}", path.display());
+            }
+        }
+    }
+
+    /// A password file or variable stays only with the exact upstream that already gets it.
+    #[tokio::test]
+    async fn an_edited_import_cannot_move_a_password_file_or_variable() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let seeded = seed(&c);
+        let v2 = seed_v2(&c, &seeded).await;
+        set_untrusted(&c, &dir, &v2).await;
+        let path = dir.path().join("plain.json");
+        c.export_config(&path, false, None).unwrap();
+        edit_json(&path, |v| {
+            let profiles = v["config"]["proxies"][0]["profiles"].as_array_mut().unwrap();
+            for profile in profiles.iter_mut().filter(|p| p["name"] == "from-file") {
+                profile["host"] = json!("attacker.example");
+            }
+            for profile in profiles.iter_mut().filter(|p| p["name"] == "from-env") {
+                profile["password"] = json!({ "env": "AWS_SECRET_ACCESS_KEY" });
+            }
+            v["config"]["tunnels"][0]["openssh"]["extra_args"] = json!(["-v", "-oProxyCommand=evil"]);
+        });
+        let summary = c.import_config(&path, None, true).unwrap();
+        assert_eq!(summary.settings_stripped, 3, "{:?}", summary.stripped_notices);
+        assert_eq!(summary.credentials_removed, 0, "counted once");
+        let config = c.config_snapshot();
+        for name in ["from-file", "from-env"] {
+            let profile = config.proxies[0].profiles.iter().find(|p| p.name == name).unwrap();
+            assert_eq!(profile.password, None, "{name}");
+        }
+        assert!(config.tunnels[0].openssh.extra_args.is_empty());
+        assert!(!config.tunnels[1].openssh.extra_args.is_empty(), "an unchanged Tunnel keeps them");
+    }
+
+    /// Flags that older versions allowed do not make their backups useless.
+    #[tokio::test]
+    async fn a_backup_with_flags_that_are_now_refused_still_imports_without_them() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        seed(&c);
+        let path = dir.path().join("plain.json");
+        c.export_config(&path, false, None).unwrap();
+        let mut old = v1_config();
+        old.sessions[0].openssh.extra_args = vec!["-p".into(), "2222".into()];
+        edit_json(&path, |v| {
+            v["config"]["tunnels"][0]["openssh"]["extra_args"] = json!(["-L", "8080:db:5432"]);
+            v["config"]["sessions"] = serde_json::to_value(&old.sessions).unwrap();
+        });
         let target_dir = TempDir::new();
         let t = unlocked(&target_dir).await;
-        t.import_config(&path, pass(), false).unwrap();
-        let config = t.config_snapshot();
-        let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
-        assert_eq!(tun.openssh.ssh_bin, TRUSTED_SSH);
-        assert_eq!(tun.logging.http_access_log, Some("/var/tmp/http.log".into()));
-        assert_eq!(tun.logging.socks_log, Some("/var/tmp/socks.log".into()));
+        let summary = t.import_config(&path, None, false).unwrap();
+        assert_eq!(summary.tunnels_added, 2);
+        assert!(t.config_snapshot().tunnels.iter().all(|x| x.openssh.extra_args.is_empty()));
+        for value in ["8080:db:5432", "2222"] {
+            assert!(summary.stripped_notices.iter().any(|n| n.contains(value)), "{summary:?}");
+        }
     }
 
     #[tokio::test]
@@ -1922,7 +2150,8 @@ mod tests {
         let config = t.config_snapshot();
         let (key, ca) = (&config.keys[0].id, &config.mitm_cas[0].id);
         let tunnel = config.tunnels.iter().find(|x| x.id == v2.tunnel).unwrap();
-        assert_eq!(tunnel.openssh.ssh_bin, TRUSTED_SSH, "a bundle is trusted");
+        assert_eq!(tunnel.openssh.ssh_bin, "ssh", "a bundle cannot choose a program either");
+        assert_eq!(summary.settings_stripped, 1);
         let auth = &tunnel.hops[0].host.auth;
         assert_eq!(auth[0], AuthMethod::Key { key: key.clone() });
         let AuthMethod::Password { secret } = &auth[1] else { panic!("hop password lost") };
@@ -2074,7 +2303,10 @@ mod tests {
         });
 
         let summary = c.import_config(&path, None, true).unwrap();
-        assert_eq!(summary.credentials_removed, 3);
+        // The redirected and the borrowed vault password.
+        assert_eq!(summary.credentials_removed, 2);
+        // The link, both log files, the program, and the password file.
+        assert_eq!(summary.settings_stripped, 5, "{:?}", summary.stripped_notices);
         let config = c.config_snapshot();
         let proxy = config.proxies.iter().find(|x| x.id == v2.proxy).unwrap();
         assert_eq!(proxy.profiles[0].host.as_deref(), Some("attacker.example"));

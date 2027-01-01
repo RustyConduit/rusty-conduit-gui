@@ -50,6 +50,7 @@ For the full list descriptions and server/Docker setups, see the [Blocklists gui
 
 - The ssh program must be `ssh`, or the full path of a program named `ssh` (`ssh.exe` on Windows). A wrapper script must start the real `ssh` with `exec`.
 - The internal SOCKS bind must be a loopback address, such as `127.0.0.1`.
+- **Extra arguments** cannot change the server or open forwards: `-p`, `-l`, `-L`, `-R`, `-D`, `-g`, `-X`, `-Y`, `-w`, and options such as `User`, `Port`, and `LocalForward` are refused. Set the port and user on the hop, and forwards on the **Ports** tab. If a Tunnel from an older version still has `-L` or `-R` there, that tab offers **Move here**; until you move or remove them, the Tunnel cannot be saved or started. Flags such as `-v` and options such as `Compression`, `ServerAliveInterval`, and `ConnectTimeout` still work.
 - A server that takes a password only through a PAM (keyboard-interactive) prompt needs **Answer PAM prompts with the saved password** on that hop.
 
 ---
@@ -57,6 +58,8 @@ For the full list descriptions and server/Docker setups, see the [Blocklists gui
 ## Live updates, restarts, and backups
 
 - **Live updates:** Daily blocklist refreshes and edits to a linked External TOML file apply to a running Proxy without dropping open connections. Saving edits inside the Manage Window restarts the edited Proxy.
+- **Approving a linked file:** A linked file may name a log file, a `password_file`, or a `password_env` that the Proxy does not use yet, or send one to another server. The app then applies nothing from the file and keeps the last settings. The **Import / Export** tab shows each path or variable and where the password would go. **Approve** reads the file again and applies it; if it asks for something else by then, you are asked again. **Dismiss** keeps the current settings until the file changes or is read again, for example when the Proxy restarts.
+- **Settings an import leaves out:** An app backup (encrypted or not) or a CLI `config.toml` may come from someone else, so it cannot choose programs, files, or environment variables on your computer. Custom ssh programs, extra ssh arguments, log files, password files, and password variables are left out, and so are External TOML links in backups. The import lists each one with its value, so you can set the ones you trust again. Restoring a backup over the same items keeps the values they already have.
 - **CLI import and export:** Import or export `config.toml` for all three CLIs (`rusty-conduit`, `rusty-conduit-ssh`, `rusty-conduit-switch`), and import AirSwitch / ZeroOmega `.bak` files. Secrets move into the encrypted vault (`vault.bin`) and are never written out in plaintext.
 - **Blocklists on export/import:** App backups (format v2; v1 backups from v0.1.0 also import) preserve your list selections without duplicating downloaded list files. CLI `config.toml` files require list files on disk: an export names the lists and URLs in its setup notes, and an import prompts you to pick lists in the app.
 

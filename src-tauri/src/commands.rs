@@ -696,6 +696,26 @@ pub async fn reload_proxy_external_toml(c: Ctl<'_>, proxy_id: ProxyId) -> CmdRes
     c.reload_proxy_external_toml(proxy_id).await
 }
 
+/// Applies a linked file that waits for approval. `pending_id` names the changes the user saw.
+#[tauri::command]
+pub async fn approve_external_toml_changes(
+    c: Ctl<'_>,
+    proxy_id: ProxyId,
+    pending_id: Uuid,
+) -> CmdResult<ProxySaveResult> {
+    c.approve_external_toml_changes(proxy_id, pending_id).await
+}
+
+/// Keeps the Proxy as it is instead of applying a linked file that waits for approval.
+#[tauri::command]
+pub async fn dismiss_external_toml_changes(
+    c: Ctl<'_>,
+    proxy_id: ProxyId,
+    pending_id: Uuid,
+) -> CmdResult<ProxySnapshot> {
+    c.dismiss_external_toml_changes(proxy_id, pending_id)
+}
+
 // Desktop shell.
 
 /// Login autostart, behind a trait so tests never write a real autostart entry.
@@ -870,6 +890,8 @@ macro_rules! ipc_handler {
             $crate::commands::link_proxy_external_toml,
             $crate::commands::unlink_proxy_external_toml,
             $crate::commands::reload_proxy_external_toml,
+            $crate::commands::approve_external_toml_changes,
+            $crate::commands::dismiss_external_toml_changes,
             $crate::commands::get_autostart,
             $crate::commands::set_autostart,
             $crate::commands::shell_ready,
@@ -942,6 +964,7 @@ mod tests {
         "preview_airswitch_import", "commit_airswitch_import", "preview_toml_import",
         "commit_toml_import", "export_proxy_toml", "link_proxy_external_toml",
         "unlink_proxy_external_toml", "reload_proxy_external_toml",
+        "approve_external_toml_changes", "dismiss_external_toml_changes",
     ];
 
     /// Keeps autostart in memory, so tests never touch the real login items.
@@ -1677,6 +1700,42 @@ mod tests {
         );
         assert_eq!(linked["profile"]["source"]["external_toml"]["debounce_ms"], 500);
         ipc.ok("reload_proxy_external_toml", json!({ "proxyId": proxy_id }));
+
+        // A log path or password source that the file adds waits for an explicit answer.
+        let wants = |variable: &str| {
+            format!(
+                "bind = \"127.0.0.1\"\nhttp_port = {port}\nsocks_port = 0\n\n[logging]\n\
+                 http_access_log = \"chosen.log\"\n\n[profiles.corp]\ntype = \"http\"\n\
+                 host = \"10.0.0.2\"\nport = 3128\npassword_env = \"{variable}\"\n\n\
+                 [routing]\ndefault = \"direct\"\n"
+            )
+        };
+        std::fs::write(&toml_path, wants("PATH")).unwrap();
+        let held = ipc.ok("reload_proxy_external_toml", json!({ "proxyId": proxy_id }));
+        assert_eq!(held["profile"], linked["profile"], "nothing is applied before approval");
+        let pending = held["snapshot"]["pending_external_toml"].clone();
+        assert_eq!(pending["changes"][0]["setting"], "http_access_log");
+        assert_eq!(pending["changes"][1]["setting"], "password_env");
+        assert_eq!(pending["changes"][1]["value"], "PATH");
+        assert_eq!(pending["changes"][1]["upstream"]["host"], "10.0.0.2");
+        let listed = ipc.ok("list_proxies", json!({}));
+        assert!(listed.as_array().unwrap().iter().any(|p| p["snapshot"]["pending_external_toml"] == pending));
+        for cmd in ["approve_external_toml_changes", "dismiss_external_toml_changes"] {
+            let error = ipc.err(cmd, json!({ "proxyId": proxy_id, "pendingId": Uuid::new_v4() }));
+            assert_eq!(error["code"], "invalid", "{cmd}");
+        }
+        let answer = json!({ "proxyId": proxy_id, "pendingId": pending["id"] });
+        let approved = ipc.ok("approve_external_toml_changes", answer);
+        assert_eq!(approved["snapshot"]["pending_external_toml"], Value::Null);
+        assert_eq!(approved["profile"]["logging"]["http_access_log"], "chosen.log");
+        assert_eq!(approved["profile"]["profiles"][0]["password"]["env"], "PATH");
+        std::fs::write(&toml_path, wants("HOME")).unwrap();
+        let held = ipc.ok("reload_proxy_external_toml", json!({ "proxyId": proxy_id }));
+        let pending = &held["snapshot"]["pending_external_toml"];
+        assert_eq!(pending["changes"].as_array().unwrap().len(), 1, "the log path is approved already");
+        let answer = json!({ "proxyId": proxy_id, "pendingId": pending["id"] });
+        let dismissed = ipc.ok("dismiss_external_toml_changes", answer);
+        assert_eq!(dismissed["pending_external_toml"], Value::Null);
         let unlinked = ipc.ok("unlink_proxy_external_toml", json!({ "proxyId": proxy_id }));
         assert_eq!(unlinked["profile"]["source"], "managed");
         assert_eq!(ipc.err("reload_proxy_external_toml", json!({ "proxyId": proxy_id }))["code"], "invalid");

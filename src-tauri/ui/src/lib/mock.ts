@@ -18,6 +18,7 @@ import type {
   TomlImportCommitResult,
   TomlImportPreview,
   CaView,
+  PendingExternalToml,
   Proxy,
   ProxySaveResult,
   ProxySnapshot,
@@ -419,6 +420,9 @@ const proxyB = withFilter(
   },
 );
 
+/** Linked files that wait for approval, by Proxy id. */
+const pendingTomls = new Map<string, PendingExternalToml>();
+
 function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapshot {
   const running = state.state === "running";
   return {
@@ -456,6 +460,7 @@ function proxySnapshot(p: Proxy, state: ProxyState, generation = 0): ProxySnapsh
           }
         : {},
     referenced_tunnels: tunnelIdsOf(p),
+    pending_external_toml: pendingTomls.get(p.id) ?? null,
   };
 }
 
@@ -846,10 +851,35 @@ function dispatchU4(command: string, args?: Record<string, unknown>): unknown {
       return { format, toml, notes, path: args?.token ? pickedPath(args) : null } satisfies TomlExportResult;
     }
     case "link_proxy_external_toml":
+      // The sample file asks for a log file and a password variable, so it shows the approval.
+      pendingTomls.set(findProxy({ id: args?.proxyId }).profile.id, {
+        id: crypto.randomUUID(),
+        path: pickedPath(args),
+        changes: [
+          { setting: "http_access_log", value: "/var/log/rusty-conduit/access.log", upstream: null },
+          {
+            setting: "password_env",
+            value: "OFFICE_PROXY_PASSWORD",
+            upstream: { name: "office", kind: { type: "http" }, host: "192.0.2.90", port: 3128, username: "alice" },
+          },
+        ],
+      });
       return setProxySource(args, {
         external_toml: { path: pickedPath(args), debounce_ms: Math.min(Math.max(Number(args?.debounceMs) || 500, 250), 10_000) },
       });
+    case "approve_external_toml_changes":
+    case "dismiss_external_toml_changes": {
+      const view = findProxy({ id: args?.proxyId });
+      if (pendingTomls.get(view.profile.id)?.id !== args?.pendingId) {
+        throw new ApiError("invalid", "The linked file no longer asks for these changes.");
+      }
+      pendingTomls.delete(view.profile.id);
+      if (command === "approve_external_toml_changes") return saveProxy(view.profile, false);
+      view.snapshot = { ...view.snapshot, pending_external_toml: null };
+      return structuredClone(view.snapshot);
+    }
     case "unlink_proxy_external_toml":
+      pendingTomls.delete(String(args?.proxyId));
       return setProxySource(args, "managed");
     case "reload_proxy_external_toml": {
       const view = findProxy({ id: args?.proxyId });
@@ -1299,6 +1329,11 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         known_hosts_added: 0,
         known_hosts_updated: 0,
         credentials_removed: 0,
+        settings_stripped: 2,
+        stripped_notices: [
+          'Tunnel "office": the extra ssh arguments ["-v"] were removed',
+          'Proxy "office": the HTTP access log "/var/log/office.log" was removed',
+        ],
       } satisfies ImportSummary;
 
     default: {

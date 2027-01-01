@@ -1,7 +1,16 @@
 <script lang="ts">
   import { ApiError, api, errorMessage } from "../api";
+  import { externalTomlUpstream } from "../format";
   import { NEW_SESSION_ID, store } from "../stores.svelte";
-  import type { AirSwitchPreview, CliTomlFormat, PickedFile, Proxy, TomlExportResult } from "../types";
+  import type {
+    AirSwitchPreview,
+    CliTomlFormat,
+    ExternalTomlChange,
+    PickedFile,
+    Proxy,
+    ProxySaveResult,
+    TomlExportResult,
+  } from "../types";
   import BrowseButton from "./BrowseButton.svelte";
 
   const uid = $props.id();
@@ -32,6 +41,15 @@
         ? "Save or discard your unsaved changes first."
         : null,
   );
+
+  /** What the linked file asks for that this Proxy does not use yet. Nothing of the file is in use. */
+  const pending = $derived(store.selectedProxy?.snapshot.pending_external_toml ?? null);
+  const SETTING_LABELS: Record<ExternalTomlChange["setting"], string> = {
+    http_access_log: "Write the HTTP access log to",
+    socks_log: "Write the SOCKS log to",
+    password_file: "Read a password from the file",
+    password_env: "Read a password from the environment variable",
+  };
 
   // External TOML link.
   let linkFile = $state.raw<PickedFile | null>(null);
@@ -76,6 +94,13 @@
     return reloaded ? " The running Proxy picked it up." : "";
   }
 
+  /** What to say after the linked file was read. */
+  function readNote(done: string, result: ProxySaveResult): string {
+    return result.snapshot.pending_external_toml
+      ? "The file needs your approval. None of its new settings are in use yet."
+      : `${done}${reloadNote(result.reloaded, result.reload_error)}`;
+  }
+
   // ---- Config source & External TOML link ----
 
   function link(event: SubmitEvent) {
@@ -91,7 +116,7 @@
     void run("link", async () => {
       const result = await api.linkProxyExternalToml(id, token, ms);
       await store.applyProxySourceChange(result);
-      messages = { ...messages, link: `Linked.${reloadNote(result.reloaded, result.reload_error)}` };
+      messages = { ...messages, link: readNote("Linked.", result) };
     });
   }
 
@@ -101,7 +126,36 @@
     void run("link", async () => {
       const result = await api.reloadProxyExternalToml(id);
       await store.applyProxySourceChange(result);
-      messages = { ...messages, link: `Reloaded from the file.${reloadNote(result.reloaded, result.reload_error)}` };
+      messages = { ...messages, link: readNote("Reloaded from the file.", result) };
+    });
+  }
+
+  function approvePending() {
+    if (blockedReason || busy || !proxyId || !pending) return;
+    const [id, pendingId] = [proxyId, pending.id];
+    void run("link", async () => {
+      const result = await api.approveExternalTomlChanges(id, pendingId);
+      await store.applyProxySourceChange(result);
+      const changed = result.snapshot.pending_external_toml !== null;
+      messages = {
+        ...messages,
+        link: changed
+          ? "The file changed in the meantime, so nothing was applied. Check what it asks for now."
+          : readNote("Approved and applied.", result),
+      };
+    });
+  }
+
+  function dismissPending() {
+    if (busy || !proxyId || !pending) return;
+    const [id, pendingId] = [proxyId, pending.id];
+    void run("link", async () => {
+      await api.dismissExternalTomlChanges(id, pendingId);
+      await store.refresh();
+      messages = {
+        ...messages,
+        link: "Dismissed. The current settings are kept until the file changes or is read again.",
+      };
     });
   }
 
@@ -205,7 +259,8 @@
       <h3 id={`${uid}-link`}>Link to External TOML</h3>
       <p class="muted">
         Read this Proxy's settings from a CLI <code>config.toml</code>. Edits made to the file outside the app
-        are applied live. Its name, enabled, autostart, and MITM settings stay in the app.
+        are applied live. Its name, enabled, autostart, and MITM settings stay in the app. Log files, password
+        files, and password variables that the file names are used only after you approve them.
       </p>
       <BrowseButton
         mode="open"
@@ -238,6 +293,29 @@
       Edits made to this file outside the app are hot-reloaded live. Changes made here are replaced the next time
       the file changes; unlink to edit in the app.
     </p>
+    {#if pending}
+      <div class="warning" role="alert" aria-labelledby={`${uid}-pending`}>
+        <strong id={`${uid}-pending`}>This file needs your approval</strong>
+        <p>
+          <code>{pending.path}</code> asks for settings this Proxy does not use yet. Until you approve, none of the
+          file's new settings are applied and the Proxy keeps its last ones.
+        </p>
+        <ul>
+          {#each pending.changes as change, index (index)}
+            <li>
+              {SETTING_LABELS[change.setting]} <code>{change.value}</code>{#if change.upstream}
+                {" "}and send it to <code>{externalTomlUpstream(change.upstream)}</code> (upstream
+                <code>{change.upstream.name}</code>){/if}
+            </li>
+          {/each}
+        </ul>
+        <p>Approve only if you, or someone you trust, made this change.</p>
+        <div class="form-actions">
+          <button class="primary" onclick={approvePending} disabled={!!blockedReason || busy !== null}>Approve</button>
+          <button onclick={dismissPending} disabled={busy !== null}>Dismiss</button>
+        </div>
+      </div>
+    {/if}
     <div class="form-actions">
       <button onclick={reloadNow} disabled={!!blockedReason || busy !== null}>Reload Now</button>
       <button onclick={unlink} disabled={!!blockedReason || busy !== null}>Unlink (Switch to Managed)</button>

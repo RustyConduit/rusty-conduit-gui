@@ -51,6 +51,7 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::recent_hosts::{
@@ -61,7 +62,8 @@ use crate::logs::{redact, LogRingBuffer};
 use crate::config::ManagerConfig;
 use crate::state::ListenerInfo;
 use crate::toml_watcher::{
-    merge_external_toml_text, spawn_toml_watcher, TomlWatchEvent, TomlWatcherHandle,
+    merge_external_toml_text, spawn_toml_watcher, ExternalTomlChange, PendingExternalToml,
+    TomlWatchEvent, TomlWatcherHandle,
 };
 use crate::tunnel_manager::{TunnelError, TunnelManager};
 
@@ -137,6 +139,8 @@ pub struct ProxySnapshot {
     /// Traffic by rule label, while running.
     pub rule_counters: BTreeMap<String, ProxyTrafficSnapshot>,
     pub referenced_tunnels: Vec<TunnelId>,
+    /// The linked file, when it waits for the user to approve a log path or password source.
+    pub pending_external_toml: Option<PendingExternalToml>,
 }
 
 /// Something about a Proxy the UI may want to react to.
@@ -486,9 +490,21 @@ struct ProxySlot {
     lifecycle: tokio::sync::Mutex<Option<ServerHandles>>,
     /// Follows the linked file while an External TOML Proxy runs; dropping it stops it.
     watcher: Mutex<Option<LinkedWatcher>>,
+    /// The linked file's settings that wait for approval. Kept while the Proxy is stopped.
+    pending: Mutex<Option<PendingExternalToml>>,
 }
 
 impl ProxySlot {
+    /// Holds the file at `path` back. The same changes keep their id, so an approval the user is
+    /// about to give stays valid when only other parts of the file change.
+    fn hold(&self, path: &Path, changes: Vec<ExternalTomlChange>) {
+        let mut pending = lock(&self.pending);
+        if !pending.as_ref().is_some_and(|p| p.path == path && p.changes == changes) {
+            *pending =
+                Some(PendingExternalToml { id: Uuid::new_v4(), path: path.to_path_buf(), changes });
+        }
+    }
+
     fn snapshot(&self) -> ProxySnapshot {
         let proxy = lock(&self.proxy).clone();
         let state = lock(&self.state).clone();
@@ -505,6 +521,7 @@ impl ProxySlot {
             profile_counters: BTreeMap::new(),
             rule_counters: BTreeMap::new(),
             referenced_tunnels: proxy_referenced_tunnels(&proxy),
+            pending_external_toml: lock(&self.pending).clone(),
         };
         if let Some(live) = live.as_ref() {
             let current = live.routing.load();
@@ -805,6 +822,10 @@ impl ProxyManager {
             let mut proxies = lock(&self.inner.proxies);
             match proxies.get(&id) {
                 Some(slot) => {
+                    // What an unlinked file asked for no longer matters.
+                    lock(&slot.pending).take_if(|pending| {
+                        !matches!(&proxy.source, SourceMode::ExternalToml { path, .. } if *path == pending.path)
+                    });
                     *lock(&slot.proxy) = proxy;
                     Arc::clone(slot)
                 }
@@ -819,6 +840,7 @@ impl ProxyManager {
                         live: Mutex::new(None),
                         lifecycle: tokio::sync::Mutex::new(None),
                         watcher: Mutex::new(None),
+                        pending: Mutex::new(None),
                     });
                     proxies.insert(id, Arc::clone(&slot));
                     slot
@@ -869,8 +891,31 @@ impl ProxyManager {
         *watcher = Some(LinkedWatcher { path, debounce_ms, _handle: handle });
     }
 
+    /// The linked file of a Proxy, when it waits for approval.
+    pub fn pending_external_toml(&self, id: ProxyId) -> Result<Option<PendingExternalToml>, ProxyError> {
+        Ok(lock(&self.slot(id)?.pending).clone())
+    }
+
+    /// Records that the linked file at `path` was not applied and waits for approval of `changes`.
+    pub fn hold_external_toml(
+        &self,
+        id: ProxyId,
+        path: &Path,
+        changes: Vec<ExternalTomlChange>,
+    ) -> Result<(), ProxyError> {
+        self.slot(id)?.hold(path, changes);
+        Ok(())
+    }
+
+    /// Forgets the pending changes named `pending_id`. Returns `false`, and keeps what is pending,
+    /// when others have replaced them.
+    pub fn clear_pending_external_toml(&self, id: ProxyId, pending_id: Uuid) -> Result<bool, ProxyError> {
+        Ok(lock(&self.slot(id)?.pending).take_if(|pending| pending.id == pending_id).is_some())
+    }
+
     /// Applies a linked-file change to a running Proxy. An unreadable file, invalid TOML, or a
-    /// config the reload rejects is logged and the last good routing keeps serving.
+    /// config the reload rejects is logged and the last good routing keeps serving. A file with a
+    /// log path or password source the Proxy does not use yet is held back for approval.
     async fn apply_external_toml(
         &self,
         id: ProxyId,
@@ -914,6 +959,17 @@ impl ProxyManager {
                     return;
                 }
             };
+            if !merged.unapproved.is_empty() {
+                let count = merged.unapproved.len();
+                slot.hold(path, merged.unapproved);
+                logger.error(format!(
+                    "warning: external TOML {shown} was not applied: it sets {count} log path(s) or \
+                     password source(s) this Proxy does not use yet. Approve or dismiss them on the \
+                     Import / Export tab; until then the last good configuration is kept"
+                ));
+                return;
+            }
+            lock(&slot.pending).take();
             if merged.proxy == *proxy {
                 return;
             }
@@ -2565,6 +2621,81 @@ mod tests {
         assert!(lock(&manager.slot(id).unwrap().watcher).is_some());
         manager.stop(id).await.unwrap();
         assert!(lock(&manager.slot(id).unwrap().watcher).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn external_toml_holds_new_password_sources_and_log_paths_for_approval() {
+        let (manager, _tunnels) = manager_with(temp_vault());
+        let dir = std::env::temp_dir().join(format!("conduit-linked-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let port = free_port();
+        let good = linked_toml(port, &[("*.corp.example", "corp")]);
+        std::fs::write(&path, &good).unwrap();
+        let base = Proxy {
+            id: ProxyId::new(),
+            name: "linked".into(),
+            source: SourceMode::ExternalToml { path: path.clone(), debounce_ms: 250 },
+            ..Proxy::default()
+        };
+        let proxy = merge_external_toml_text(&base, &good).unwrap().proxy;
+        let id = proxy.id;
+        manager.upsert_proxy(proxy.clone()).await.unwrap();
+        manager.start(id).await.unwrap();
+        let pending = || manager.snapshot(id).unwrap().pending_external_toml;
+        let current = || lock(&manager.slot(id).unwrap().proxy).clone();
+        let generation = || manager.snapshot(id).unwrap().config_generation;
+        assert_eq!(pending(), None);
+
+        // The whole file waits, its new rule included.
+        let log = dir.join("chosen.log");
+        let more = linked_toml(port, &[("*.corp.example", "corp"), ("*.more.example", "corp")]);
+        let with_env = more.replace("port = 3128\n", "port = 3128\npassword_env = \"PATH\"\n");
+        std::fs::write(&path, &with_env).unwrap();
+        wait_until("the password variable to be held", || pending().is_some()).await;
+        let first = pending().unwrap();
+        assert_eq!((first.path.as_path(), first.changes.len()), (path.as_path(), 1));
+        assert_eq!(first.changes[0].value, "PATH");
+        assert_eq!((generation(), current()), (0, proxy.clone()));
+        assert!(manager.logs(id).unwrap().query(None).iter().any(|l| l.text.contains("was not applied")));
+
+        // Another change replaces what is pending, so the first approval no longer fits.
+        let with_log = format!(
+            "{with_env}\n[logging]\nhttp_access_log = '{}'\n",
+            log.display()
+        );
+        std::fs::write(&path, &with_log).unwrap();
+        wait_until("the log path to be held too", || pending().is_some_and(|p| p.changes.len() == 2)).await;
+        assert!(!manager.clear_pending_external_toml(id, first.id).unwrap());
+        let second = pending().unwrap();
+        assert_ne!(second.id, first.id);
+        assert_eq!((generation(), current()), (0, proxy.clone()));
+        assert!(!log.exists());
+
+        // The same changes next to another edit keep their id.
+        manager.hold_external_toml(id, &path, second.changes.clone()).unwrap();
+        assert_eq!(pending().unwrap().id, second.id);
+
+        // A file without them is followed again.
+        std::fs::write(&path, &more).unwrap();
+        wait_until("the clean file to reload", || generation() == 1).await;
+        assert_eq!(pending(), None);
+
+        // What the Proxy already uses, as after an approval, is followed without asking.
+        let approved = merge_external_toml_text(&current(), &with_log).unwrap().proxy;
+        manager.upsert_proxy(approved).await.unwrap();
+        let before = generation();
+        let edited = with_log.replace("*.more.example", "*.other.example");
+        std::fs::write(&path, edited).unwrap();
+        wait_until("the approved file to reload", || generation() > before).await;
+        assert_eq!(pending(), None);
+
+        // Unlinking drops what is pending.
+        manager.hold_external_toml(id, &path, second.changes).unwrap();
+        manager.upsert_proxy(Proxy { source: SourceMode::Managed, ..current() }).await.unwrap();
+        assert_eq!(pending(), None);
+        manager.stop(id).await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

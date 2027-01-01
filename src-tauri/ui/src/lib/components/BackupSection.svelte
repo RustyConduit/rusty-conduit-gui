@@ -26,6 +26,8 @@
   let error = $state<string | null>(null);
   let result = $state.raw<string[]>([]);
   let warning = $state<string | null>(null);
+  /** Settings the last import refused to take from the file, one line each. */
+  let stripped = $state.raw<string[]>([]);
 
   // A password is required with secrets and optional without; one that is given must be strong.
   const encrypting = $derived(includeSecrets || !!exportPassword);
@@ -38,6 +40,7 @@
   function showError(message: string) {
     result = [];
     warning = null;
+    stripped = [];
     error = message;
   }
 
@@ -46,6 +49,7 @@
     error = null;
     warning = null;
     result = [];
+    stripped = [];
     try {
       await action();
     } catch (failure) {
@@ -126,6 +130,7 @@
         try {
           const summary = await api.importConfig(token, password || null, replace);
           result = importLines(summary);
+          stripped = summary.stripped_notices;
           if (summary.credentials_removed > 0) {
             warning = `${plural(summary.credentials_removed, "credential link")} removed because the file could not vouch for them. Add them again where needed.`;
           }
@@ -232,4 +237,14 @@
     </div>
   {/if}
   {#if warning}<p class="reason" role="alert">{warning}</p>{/if}
+  {#if stripped.length}
+    <div class="warning" role="status">
+      <strong>{plural(stripped.length, "setting")} not taken from the file</strong>
+      <p>
+        A backup cannot choose programs, ssh arguments, files, or environment variables on this computer. Set
+        these again in the app if you trust them.
+      </p>
+      <ul>{#each stripped as notice, index (index)}<li>{notice}</li>{/each}</ul>
+    </div>
+  {/if}
 </section>

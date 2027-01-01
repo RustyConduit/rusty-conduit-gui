@@ -227,6 +227,30 @@ describe("denylistedFlag", () => {
     assert.equal(denylistedFlag("-vE/tmp/log"), "E");
   });
 
+  test("catches endpoint and forwarding flags and options", () => {
+    for (const flag of ["p", "l", "L", "R", "D", "g", "X", "Y", "w"]) {
+      assert.equal(denylistedFlag(`-${flag}`), flag);
+      assert.equal(denylistedFlag(`-${flag}8080:db:80`), flag);
+      assert.equal(denylistedFlag(`-v${flag}`), flag);
+    }
+    for (const option of [
+      "User",
+      "Port",
+      "ForwardX11",
+      "ForwardX11Trusted",
+      "GatewayPorts",
+      "LocalForward",
+      "RemoteForward",
+      "DynamicForward",
+      "Tunnel",
+      "TunnelDevice",
+      "ClearAllForwardings",
+    ]) {
+      assert.equal(denylistedFlag(`-o${option}=x`), option);
+      assert.equal(denylistedFlag(`${option.toLowerCase()} x`), option);
+    }
+  });
+
   test("catches provider, identity, and host key options", () => {
     for (const option of [
       "PKCS11Provider",
@@ -249,8 +273,8 @@ describe("denylistedFlag", () => {
   test("walks bundled short flags", () => {
     assert.equal(denylistedFlag("-vF"), "F");
     assert.equal(denylistedFlag("-vvA"), "A");
-    // `-p` takes the rest of the token as its value, so the F is not a flag.
-    assert.equal(denylistedFlag("-pF"), null);
+    // `-c` takes the rest of the token as its value, so the F is not a flag.
+    assert.equal(denylistedFlag("-cF"), null);
   });
 
   test("catches denied -o options in every form", () => {
@@ -272,7 +296,9 @@ describe("denylistedFlag", () => {
     assert.equal(denylistedFlag("-C"), null);
     assert.equal(denylistedFlag("-v"), null);
     assert.equal(denylistedFlag("-vvv"), null);
-    assert.equal(denylistedFlag("-p2222"), null);
+    assert.equal(denylistedFlag("-caes256-ctr"), null);
+    assert.equal(denylistedFlag("-oServerAliveInterval=30"), null);
+    assert.equal(denylistedFlag("ConnectTimeout=10"), null);
     assert.equal(denylistedFlag("-o"), null);
     assert.equal(denylistedFlag("-oCompression=yes"), null);
     assert.equal(denylistedFlag("Compression=yes"), null);
@@ -430,7 +456,9 @@ describe("tunnelErrors", () => {
     const args = (extra_args: string[]) => tunnelErrors({ ...t, openssh: { ...t.openssh, extra_args } });
     assert.ok(args(["--"])["openssh.extra_args:0"]);
     assert.ok(args(["-v", "evil.example.com"])["openssh.extra_args:1"]);
-    assert.deepEqual(args(["-o", "Compression=yes", "-p", "2222"]), {});
+    assert.ok(args(["-p", "2222"])["openssh.extra_args:0"]);
+    assert.ok(args(["-v", "-L", "8080:db:80"])["openssh.extra_args:1"]);
+    assert.deepEqual(args(["-o", "Compression=yes", "-v", "-oServerAliveInterval=30", "-o", "ConnectTimeout=10"]), {});
     const delays = { ...t.keepalive, reconnect_initial_delay: 100, reconnect_max_delay: 1 };
     assert.ok(tunnelErrors({ ...t, keepalive: delays })["keepalive.reconnect_initial_delay"]);
     assert.ok(tunnelErrors({ ...t, keepalive: { ...t.keepalive, tcp_keepalive_retries: 0 } })["keepalive.tcp_keepalive_retries"]);

@@ -129,6 +129,8 @@ export interface CommandResults {
   link_proxy_external_toml: ProxySaveResult;
   unlink_proxy_external_toml: ProxySaveResult;
   reload_proxy_external_toml: ProxySaveResult;
+  approve_external_toml_changes: ProxySaveResult;
+  dismiss_external_toml_changes: ProxySnapshot;
   get_autostart: AutostartStatus;
   set_autostart: AutostartStatus;
   shell_ready: ShellSnapshot;

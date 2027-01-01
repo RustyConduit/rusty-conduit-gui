@@ -534,6 +534,10 @@ export interface ImportSummary {
   known_hosts_updated: number;
   /** Credential references dropped because they could not be trusted or resolved. */
   credentials_removed: number;
+  /** Settings reset because they name a program, its arguments, a file, or an environment variable. */
+  settings_stripped: number;
+  /** One line for each of them, with the value it had. */
+  stripped_notices: string[];
 }
 
 // U4 import / export: AirSwitch `.bak`, CLI `config.toml`, and External TOML link mode.
@@ -873,6 +877,24 @@ export interface ProxySnapshot {
   /** Traffic by rule label, while running. */
   rule_counters: Record<string, ProxyTrafficSnapshot>;
   referenced_tunnels: TunnelId[];
+  /** The linked file, when it waits for approval. None of its settings are in use. */
+  pending_external_toml: PendingExternalToml | null;
+}
+
+/** One setting of a linked file that the Proxy does not use yet. */
+export interface ExternalTomlChange {
+  setting: "http_access_log" | "socks_log" | "password_file" | "password_env";
+  /** The path, or the name of the environment variable. */
+  value: string;
+  /** Where the password would go; `null` for a log path. */
+  upstream: Pick<UpstreamProfile, "name" | "kind" | "host" | "port" | "username"> | null;
+}
+
+export interface PendingExternalToml {
+  /** Names this set of changes: an approval covers only what was shown. */
+  id: string;
+  path: string;
+  changes: ExternalTomlChange[];
 }
 
 export interface ProxyView {

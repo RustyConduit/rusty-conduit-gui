@@ -69,7 +69,7 @@ A container runs `ssh` with `BatchMode yes`, so nobody can answer a prompt. The 
 | `AuthMethod::SystemAgentOptIn` | Not exportable as is. The README explains how to mount an agent socket instead. |
 | A pin without `public_key_openssh` (recorded before that field existed) | The README gives the pinned `SHA256:` fingerprint and an `ssh-keyscan` + `ssh-keygen -lf` check. Connecting once in the app fills the field in. Only the first hop can be scanned directly; inner hops need the app to refresh their pins. |
 | An unapproved pin | Not exported. Warning. |
-| OpenSSH-engine `extra_args` / `ProxyCommand` | Passed through after `--`, with a warning, because they may name paths on this machine. |
+| OpenSSH-engine `extra_args` / `ProxyCommand` | `extra_args` are passed through before `--`, with a warning, because they may name paths on this machine. Endpoint and forwarding flags never occur there: the app refuses them. |
 | Two services publishing the same host port | Rejected at export, naming both. |
 
 ## 4. Secrets

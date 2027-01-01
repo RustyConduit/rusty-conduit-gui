@@ -130,7 +130,9 @@ export function filterRuleError(raw: string): string | null {
 }
 
 /** Same list as `DENIED_SHORT_FLAGS` in `conduit-core`. Case-sensitive. */
-const DENIED_SHORT_FLAGS: readonly string[] = ["F", "J", "i", "O", "S", "A", "a", "W", "I", "E"];
+const DENIED_SHORT_FLAGS: readonly string[] = [
+  "F", "J", "i", "O", "S", "A", "a", "W", "I", "E", "p", "l", "L", "R", "D", "g", "X", "Y", "w",
+];
 
 /** Same list as `DENIED_OPTIONS` in `conduit-core`. Matched without regard to ASCII case. */
 const DENIED_OPTIONS: readonly string[] = [
@@ -160,6 +162,17 @@ const DENIED_OPTIONS: readonly string[] = [
   "HostName",
   "HostKeyAlias",
   "VerifyHostKeyDNS",
+  "User",
+  "Port",
+  "ForwardX11",
+  "ForwardX11Trusted",
+  "GatewayPorts",
+  "LocalForward",
+  "RemoteForward",
+  "DynamicForward",
+  "Tunnel",
+  "TunnelDevice",
+  "ClearAllForwardings",
 ];
 
 /** Same as `VALUE_FLAGS` in `conduit-core`: short flags that take the rest of their token. */
@@ -241,7 +254,7 @@ export interface ConfigLineArg {
 /**
  * Finds `Keyword value` or `Keyword=value` lines in the extra arguments. Each line is one
  * command-line argument, so these need `-o` in front. A value right after a flag that takes one
- * (`-o`, `-p`, ...) is left alone.
+ * (`-o`, `-c`, ...) is left alone.
  */
 export function configLineArgs(args: readonly string[]): ConfigLineArg[] {
   const found: ConfigLineArg[] = [];

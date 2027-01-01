@@ -13,7 +13,7 @@ import {
   presetFromForward,
   presetSummary,
 } from "./portForwards.ts";
-import { presetErrors } from "./validate.ts";
+import { denylistedFlag, positionalArgs, presetErrors } from "./validate.ts";
 
 type Parsed = ReturnType<typeof parseForwardSpec>;
 
@@ -78,6 +78,24 @@ describe("port forward specs", () => {
       found.map((f) => f.indices),
       [[1, 2], [3]],
     );
+  });
+
+  test("moving old forward flags out of the extra arguments leaves ones that can be saved", () => {
+    const saved = ["-v", "-L", "8080:db:5432", "-R9000:localhost:3000", "-o", "Compression=yes"];
+    assert.ok(saved.some((arg) => denylistedFlag(arg) !== null));
+    const found = findForwardFlags(saved);
+    assert.deepEqual(
+      found.map((f) => [parsed(f.result).direction, parsed(f.result).port]),
+      [
+        ["local", 8080],
+        ["remote", 9000],
+      ],
+    );
+    const taken = new Set(found.flatMap((f) => f.indices));
+    const rest = saved.filter((_, index) => !taken.has(index));
+    assert.deepEqual(rest, ["-v", "-o", "Compression=yes"]);
+    assert.ok(rest.every((arg) => denylistedFlag(arg) === null));
+    assert.deepEqual(positionalArgs(rest), []);
   });
 });
 

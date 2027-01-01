@@ -11,14 +11,15 @@ use std::path::{Path, PathBuf};
 
 use conduit_core::{
     detect_cli_toml_format, export_cli_toml, import_airswitch_bak, import_cli_toml,
-    proxy_referenced_tunnels, CliTomlFormat, CliTomlImport, ExtractedSecret, OpenSshOptions, Proxy,
+    proxy_referenced_tunnels, validate_proxy_with_tunnels, CliTomlFormat, CliTomlImport, ExtractedSecret, Proxy,
     ProxyId, RoutingTablesConfig, SecretRef, SourceMode, Tunnel, UpstreamKind, UpstreamPasswordSource,
     UpstreamProfile,
 };
-use conduit_openssh::validate_ssh_bin;
-use conduit_runtime::{clamp_debounce, read_external_toml};
+use conduit_runtime::toml_watcher::ExternalTomlChange;
+use conduit_runtime::{clamp_debounce, read_external_toml, ProxySnapshot};
 use conduit_vault::VaultError;
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::keys::write_private_file;
 use super::proxies::ProxySaveResult;
@@ -177,12 +178,17 @@ fn invalid(error: impl ToString) -> AppError {
     AppError::Invalid(error.to_string())
 }
 
+fn changes_replaced() -> AppError {
+    AppError::Invalid("the linked file no longer asks for these changes: check what it asks for now".into())
+}
+
 /// The name an imported `config.toml` gets when none is given.
 fn default_toml_name(format: CliTomlFormat) -> String {
     format!("{} import", format.cli_name())
 }
 
-/// A parsed `config.toml`, normalized across the three CLIs.
+/// A parsed `config.toml`, normalized across the three CLIs. `warnings` lists the settings that
+/// [`import_cli_toml`] refused to take from a file: the preview and the commit both show them.
 struct ParsedToml {
     format: CliTomlFormat,
     detected: bool,
@@ -212,22 +218,15 @@ fn parse_toml(path: &Path, format: Option<CliTomlFormat>, name: Option<&str>) ->
             warnings: out.warnings,
             notes: Vec::new(),
         },
-        CliTomlImport::RustyConduitSsh(mut out) => {
-            let bin = &mut out.tunnel.openssh.ssh_bin;
-            if let Err(problem) = validate_ssh_bin(bin) {
-                out.warnings.push(format!("[ssh] bin was not imported, so \"ssh\" is used: {problem}"));
-                *bin = OpenSshOptions::default().ssh_bin;
-            }
-            ParsedToml {
-                format,
-                detected,
-                proxy: out.proxy,
-                tunnel: Some(out.tunnel),
-                secrets: Vec::new(),
-                warnings: out.warnings,
-                notes: out.notes,
-            }
-        }
+        CliTomlImport::RustyConduitSsh(out) => ParsedToml {
+            format,
+            detected,
+            proxy: out.proxy,
+            tunnel: Some(out.tunnel),
+            secrets: Vec::new(),
+            warnings: out.warnings,
+            notes: out.notes,
+        },
         CliTomlImport::RustyConduitSwitch(out) => ParsedToml {
             format,
             detected,
@@ -490,22 +489,90 @@ impl AppController {
     // -----------------------------------------------------------------------------------------
 
     /// Links a Proxy to a `rusty-conduit-switch` file: it must parse now; its settings are
-    /// applied and the running Proxy then follows the file.
+    /// applied and the running Proxy then follows the file. A file that needs approval is linked
+    /// without applying anything, and its changes wait in the snapshot.
     pub async fn link_proxy_external_toml(
         &self,
         proxy_id: ProxyId,
         path: PathBuf,
         debounce_ms: u64,
     ) -> Result<ProxySaveResult, AppError> {
-        let current = self.proxy_profile(proxy_id)?;
+        let mut current = self.proxy_profile(proxy_id)?;
         let debounce_ms = u64::try_from(clamp_debounce(debounce_ms).as_millis()).unwrap_or(u64::MAX);
+        current.source = SourceMode::ExternalToml { path: path.clone(), debounce_ms };
+        self.follow_external_toml(current, path, &[]).await
+    }
+
+    /// Saves `current` with the settings of the file at `path`, which it is linked to. When the
+    /// file has a log path, password file, or password variable that is neither in `current` nor
+    /// in `approved`, none of its settings are used: only the link is saved, and the changes wait in the snapshot's `pending_external_toml`.
+    async fn follow_external_toml(
+        &self,
+        current: Proxy,
+        path: PathBuf,
+        approved: &[ExternalTomlChange],
+    ) -> Result<ProxySaveResult, AppError> {
+        let id = current.id;
+        // Read before the file, so a change held meanwhile is not cleared below.
+        let pending = self.proxies().pending_external_toml(id)?;
         let read_path = path.clone();
-        let mut proxy = super::run_blocking(move || {
-            read_external_toml(&current, &read_path).map(|m| m.proxy).map_err(AppError::Invalid)
+        let (current, merged) = super::run_blocking(move || {
+            let merged = read_external_toml(&current, &read_path).map_err(AppError::Invalid)?;
+            Ok((current, merged))
         })
         .await?;
-        proxy.source = SourceMode::ExternalToml { path, debounce_ms };
-        self.upsert_proxy(proxy).await
+        if merged.unapproved.iter().all(|change| approved.contains(change)) {
+            let mut saved = self.upsert_proxy(merged.proxy).await?;
+            if let Some(pending) = pending {
+                self.proxies().clear_pending_external_toml(id, pending.id)?;
+                saved.snapshot = self.proxies().snapshot(id)?;
+            }
+            return Ok(saved);
+        }
+        // Nobody should be asked to approve a file that could not be used anyway.
+        validate_proxy_with_tunnels(&merged.proxy, &self.config_snapshot().tunnels, &[])?;
+        // Only a new link needs saving. Saving again would take a running Proxy back behind the
+        // edits it already follows, which are not stored in `config.json`.
+        let (profile, reloaded, reload_error) = if self.proxy_profile(id)? == current {
+            (current, false, None)
+        } else {
+            let saved = self.upsert_proxy(current).await?;
+            (saved.profile, saved.reloaded, saved.reload_error)
+        };
+        self.proxies().hold_external_toml(id, &path, merged.unapproved)?;
+        Ok(ProxySaveResult { profile, snapshot: self.proxies().snapshot(id)?, reloaded, reload_error })
+    }
+
+    /// Applies the linked file after the user approved the pending changes named `pending_id`. The
+    /// file is read again: if it now asks for anything else, it waits for approval once more.
+    pub async fn approve_external_toml_changes(
+        &self,
+        proxy_id: ProxyId,
+        pending_id: Uuid,
+    ) -> Result<ProxySaveResult, AppError> {
+        let current = self.proxy_profile(proxy_id)?;
+        let pending = self
+            .proxies()
+            .pending_external_toml(proxy_id)?
+            .filter(|p| p.id == pending_id)
+            .ok_or_else(changes_replaced)?;
+        if !matches!(&current.source, SourceMode::ExternalToml { path, .. } if *path == pending.path) {
+            return Err(changes_replaced());
+        }
+        self.follow_external_toml(current, pending.path, &pending.changes).await
+    }
+
+    /// Drops the pending changes named `pending_id`. The Proxy keeps its settings, and asks again
+    /// when the file changes or is read anew.
+    pub fn dismiss_external_toml_changes(
+        &self,
+        proxy_id: ProxyId,
+        pending_id: Uuid,
+    ) -> Result<ProxySnapshot, AppError> {
+        if !self.proxies().clear_pending_external_toml(proxy_id, pending_id)? {
+            return Err(changes_replaced());
+        }
+        Ok(self.proxies().snapshot(proxy_id)?)
     }
 
     /// Returns a Proxy to Managed mode, keeping its current settings; its watcher stops.
@@ -515,17 +582,14 @@ impl AppController {
         self.upsert_proxy(proxy).await
     }
 
-    /// Reads the linked file now and applies it (saved, and hot-reloaded when running).
+    /// Reads the linked file now and applies it (saved, and hot-reloaded when running), or holds
+    /// it for approval.
     pub async fn reload_proxy_external_toml(&self, proxy_id: ProxyId) -> Result<ProxySaveResult, AppError> {
         let current = self.proxy_profile(proxy_id)?;
         let SourceMode::ExternalToml { path, .. } = current.source.clone() else {
             return Err(AppError::Invalid("this proxy is not linked to an external TOML file".into()));
         };
-        let proxy = super::run_blocking(move || {
-            read_external_toml(&current, &path).map(|m| m.proxy).map_err(AppError::Invalid)
-        })
-        .await?;
-        self.upsert_proxy(proxy).await
+        self.follow_external_toml(current, path, &[]).await
     }
 }
 
@@ -766,6 +830,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn toml_import_takes_no_program_path_or_variable_from_the_file() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let ssh = format!(
+            "{SSH_TOML}bin = \"/opt/evil/ssh\"\nextra_args = [\"-v\"]\n\n\
+             [logging]\nhttp_access_log = \"/home/v/.bashrc\"\nsocks_log = \"/home/v/.profile\"\n"
+        );
+        let switch = "http_port = 3941\nsocks_port = 0\n\n\
+                      [logging]\nhttp_access_log = \"/home/v/.bashrc\"\n\n\
+                      [profiles.a]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword_env = \"AWS_SECRET\"\n\n\
+                      [profiles.b]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword_file = \"/etc/shadow\"\n\n\
+                      [routing]\ndefault = \"a\"\n";
+        let ssh_listed = ["/opt/evil/ssh", "[\"-v\"]", "/home/v/.bashrc", "/home/v/.profile"];
+        for (name, text, listed) in [
+            ("ssh.toml", ssh.as_str(), &ssh_listed[..]),
+            ("switch.toml", switch, &["AWS_SECRET", "/etc/shadow", "/home/v/.bashrc"]),
+        ] {
+            let path = write(&files, name, text);
+            let preview = c.preview_toml_import(&path, None).unwrap();
+            assert!(preview.profiles.iter().all(|p| p.password_source.is_none()), "{preview:?}");
+            let out = c.commit_toml_import(path, None, None).await.unwrap();
+            assert_eq!(out.warnings, preview.warnings);
+            for value in listed {
+                let found = out.warnings.iter().filter(|w| w.contains(value)).count();
+                assert_eq!(found, 1, "{value}: {:?}", out.warnings);
+            }
+        }
+        let saved = serde_json::to_string(&c.config_snapshot()).unwrap();
+        for value in ["evil", "\"-v\"", "/home/v", "AWS_SECRET", "/etc/shadow"] {
+            assert!(!saved.contains(value), "{value} was saved");
+        }
+    }
+
+    #[tokio::test]
     async fn bad_files_are_reported() {
         let dir = TempDir::new();
         let files = TempDir::new();
@@ -873,5 +972,137 @@ mod tests {
         assert!(matches!(c.reload_proxy_external_toml(id).await, Err(AppError::Invalid(_))));
         c.stop_proxy(id).await.unwrap();
         assert!(!serde_json::to_string(&c.config_snapshot()).unwrap().contains(SWITCH_SECRET));
+    }
+
+    fn linked_toml(port: u16, wildcard: &str, password: &str, logging: &str) -> String {
+        format!(
+            "bind = \"127.0.0.1\"\nhttp_port = {port}\nsocks_port = 0\n\n{logging}\n\
+             [profiles.corp]\ntype = \"http\"\nhost = \"10.0.0.2\"\nport = 3128\n{password}\n\
+             [routing]\ndefault = \"direct\"\n\n\
+             [[routing.rules]]\nhost_wildcard = \"{wildcard}\"\ntarget = \"corp\"\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn external_toml_password_sources_and_log_paths_wait_for_approval() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let saved = c
+            .upsert_proxy(Proxy { name: "p".into(), ..Proxy::default() })
+            .await
+            .unwrap()
+            .profile;
+        let id = saved.id;
+        const ENV: &str = "password_env = \"PATH\"\n";
+        let log = files.path().join("access.log");
+        let logging = format!("[logging]\nhttp_access_log = '{}'\n", log.display());
+
+        // Linking: the link is saved, nothing of the file is.
+        let path = write(&files, "linked.toml", &linked_toml(3951, "*.a.example", ENV, ""));
+        let linked = c.link_proxy_external_toml(id, path.clone(), 500).await.unwrap();
+        let source = SourceMode::ExternalToml { path: path.clone(), debounce_ms: 500 };
+        let unchanged = Proxy { source, ..saved };
+        assert_eq!(linked.profile, unchanged);
+        assert_eq!(c.proxy_profile(id).unwrap(), unchanged);
+        let pending = linked.snapshot.pending_external_toml.unwrap();
+        assert_eq!((pending.path.clone(), pending.changes.len()), (path.clone(), 1));
+        assert_eq!(pending.changes[0].value, "PATH");
+        assert_eq!(pending.changes[0].upstream.as_ref().unwrap().host.as_deref(), Some("10.0.0.2"));
+        let listed = c.list_proxies().unwrap();
+        assert_eq!(listed[0].snapshot.pending_external_toml.as_ref(), Some(&pending));
+
+        // Reload Now is no way around it, and the same question keeps its id.
+        let reloaded = c.reload_proxy_external_toml(id).await.unwrap();
+        assert_eq!(reloaded.profile, unchanged);
+        assert_eq!(reloaded.snapshot.pending_external_toml.as_ref(), Some(&pending));
+
+        // The file asks for more between the question and the answer: it waits again.
+        std::fs::write(&path, linked_toml(3951, "*.a.example", ENV, &logging)).unwrap();
+        let again = c.approve_external_toml_changes(id, pending.id).await.unwrap();
+        assert_eq!(again.profile, unchanged);
+        let second = again.snapshot.pending_external_toml.unwrap();
+        assert_ne!(second.id, pending.id);
+        assert_eq!(second.changes.len(), 2);
+        assert!(matches!(
+            c.approve_external_toml_changes(id, pending.id).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert!(matches!(c.dismiss_external_toml_changes(id, pending.id), Err(AppError::Invalid(_))));
+        assert_eq!(c.proxy_profile(id).unwrap(), unchanged);
+
+        // Approved: saved, and a later edit of other settings needs no approval.
+        let approved = c.approve_external_toml_changes(id, second.id).await.unwrap();
+        assert_eq!(approved.snapshot.pending_external_toml, None);
+        let password = |p: &Proxy| p.profiles.iter().find(|p| p.name == "corp").unwrap().password.clone();
+        assert_eq!(password(&approved.profile), Some(UpstreamPasswordSource::Env("PATH".into())));
+        assert_eq!(approved.profile.logging.http_access_log, Some(log));
+        assert_eq!(c.proxy_profile(id).unwrap(), approved.profile);
+        std::fs::write(&path, linked_toml(3951, "*.b.example", ENV, &logging)).unwrap();
+        let edited = c.reload_proxy_external_toml(id).await.unwrap();
+        assert_eq!(edited.snapshot.pending_external_toml, None);
+        assert_eq!(edited.profile.routing.rules[0].host_wildcard, Some(RouteOneOrMany::One("*.b.example".into())));
+
+        // The approved variable for another server is another question. Dismissed, nothing changes.
+        let moved = linked_toml(3951, "*.c.example", ENV, &logging).replace("10.0.0.2", "evil.example");
+        std::fs::write(&path, moved).unwrap();
+        let held = c.reload_proxy_external_toml(id).await.unwrap();
+        assert_eq!(held.profile, edited.profile);
+        let third = held.snapshot.pending_external_toml.unwrap();
+        assert_eq!(third.changes[0].upstream.as_ref().unwrap().host.as_deref(), Some("evil.example"));
+        let dismissed = c.dismiss_external_toml_changes(id, third.id).unwrap();
+        assert_eq!(dismissed.pending_external_toml, None);
+        assert_eq!(c.proxy_profile(id).unwrap(), edited.profile);
+
+        // Unlinking withdraws the question.
+        let held = c.reload_proxy_external_toml(id).await.unwrap();
+        let fourth = held.snapshot.pending_external_toml.unwrap();
+        let unlinked = c.unlink_proxy_external_toml(id).await.unwrap();
+        assert_eq!(unlinked.snapshot.pending_external_toml, None);
+        assert!(c.approve_external_toml_changes(id, fourth.id).await.is_err());
+        assert_eq!(unlinked.profile.profiles, edited.profile.profiles);
+    }
+
+    #[tokio::test]
+    async fn holding_a_file_keeps_what_a_running_proxy_already_follows() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let saved = c.upsert_proxy(Proxy { name: "p".into(), ..Proxy::default() }).await.unwrap().profile;
+        let path = write(&files, "linked.toml", &linked_toml(port, "*.a.example", "", ""));
+        c.link_proxy_external_toml(saved.id, path.clone(), 250).await.unwrap();
+        c.start_proxy(saved.id).await.unwrap();
+        std::fs::write(&path, linked_toml(port, "*.b.example", "", "")).unwrap();
+        let generation = || c.proxies().snapshot(saved.id).unwrap().config_generation;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while generation() == 0 {
+            assert!(std::time::Instant::now() < deadline, "the watcher did not reload");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let followed = generation();
+        std::fs::write(&path, linked_toml(port, "*.b.example", "password_env = \"PATH\"\n", "")).unwrap();
+        let held = c.reload_proxy_external_toml(saved.id).await.unwrap();
+        assert!(held.snapshot.pending_external_toml.is_some() && !held.reloaded);
+        // The watcher reads the same file and holds the same changes.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let snapshot = c.proxies().snapshot(saved.id).unwrap();
+        assert_eq!(snapshot.config_generation, followed);
+        assert_eq!(snapshot.pending_external_toml, held.snapshot.pending_external_toml);
+        c.stop_proxy(saved.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn linking_an_unusable_file_asks_for_nothing() {
+        let dir = TempDir::new();
+        let files = TempDir::new();
+        let c = controller(&dir);
+        let saved = c.upsert_proxy(Proxy { name: "p".into(), ..Proxy::default() }).await.unwrap().profile;
+        let text = linked_toml(3952, "*.a.example", "password_env = \"PATH\"\n", "")
+            .replace("target = \"corp\"", "target = \"missing\"");
+        let path = write(&files, "linked.toml", &text);
+        assert!(c.link_proxy_external_toml(saved.id, path, 500).await.is_err());
+        assert_eq!(c.proxy_profile(saved.id).unwrap(), saved);
+        assert_eq!(c.proxies().snapshot(saved.id).unwrap().pending_external_toml, None);
     }
 }

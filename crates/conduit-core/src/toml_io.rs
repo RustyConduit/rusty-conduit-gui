@@ -15,6 +15,11 @@
 //! subscribed blocklists are listed as notes too. A vaulted client password is exported as
 //! `password_env = "CONDUIT_CLIENT_PASSWORD"` under `[auth]`; an imported `[auth]` is only
 //! reported. Imported inline passwords never stay in the [`Proxy`].
+//!
+//! [`import_cli_toml`] takes a file that someone else may have written, so it drops every setting
+//! that names a program, a file, or an environment variable on this computer and lists each in
+//! the warnings. The per-CLI functions keep them, for a caller that checks them itself (External
+//! TOML link mode).
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -41,6 +46,9 @@ use crate::v2_model::{
 
 const DIRECT: &str = "direct";
 const BLOCK: &str = "block";
+/// Setup note of an import that keeps `[ssh] extra_args`.
+const EXTRA_ARGS_NOTE: &str =
+    "extra ssh arguments were kept for the OpenSSH engine; the default engine ignores them";
 /// Name of the Tunnel profile an imported `rusty-conduit-ssh` Proxy routes to.
 const SSH_TUNNEL_PROFILE: &str = "tunnel";
 
@@ -1127,11 +1135,7 @@ pub fn import_rusty_conduit_ssh_toml(
         extra_args: ssh.extra_args.unwrap_or_default(),
     };
     if !openssh.extra_args.is_empty() {
-        notes.push(
-            "extra ssh arguments were kept for the OpenSSH engine; the default engine ignores \
-             them"
-                .into(),
-        );
+        notes.push(EXTRA_ARGS_NOTE.into());
     }
 
     let logging = logging_of(f.logging);
@@ -1850,7 +1854,57 @@ pub fn export_rusty_conduit_switch_toml(
 // Dispatch.
 // ---------------------------------------------------------------------------
 
-/// Import a `config.toml` of the given CLI format (see [`detect_cli_toml_format`]).
+/// Drops both access log paths, with one warning each.
+fn strip_logging(logging: &mut LoggingConfig, warnings: &mut Vec<String>) {
+    for (key, path) in
+        [("http_access_log", logging.http_access_log.take()), ("socks_log", logging.socks_log.take())]
+    {
+        if let Some(path) = path {
+            warnings.push(format!(
+                "{key} {path:?} was not imported: choose the log file in the app if you want one"
+            ));
+        }
+    }
+}
+
+/// Drops what would read a chosen file or environment variable, or write a chosen file.
+fn strip_untrusted_proxy(proxy: &mut Proxy, warnings: &mut Vec<String>) {
+    strip_logging(&mut proxy.logging, warnings);
+    for profile in &mut proxy.profiles {
+        let source = match &profile.password {
+            Some(UpstreamPasswordSource::Env(var)) => format!("password_env {var:?}"),
+            Some(UpstreamPasswordSource::File(path)) => format!("password_file {path:?}"),
+            Some(UpstreamPasswordSource::Vault(_)) | None => continue,
+        };
+        profile.password = None;
+        warnings.push(format!(
+            "profile `{}`: {source} was not imported: set the password in the app",
+            profile.name
+        ));
+    }
+}
+
+/// Drops what would run a chosen program, change how `ssh` runs, or write a chosen file.
+fn strip_untrusted_tunnel(tunnel: &mut Tunnel, warnings: &mut Vec<String>) {
+    let default_bin = OpenSshOptions::default().ssh_bin;
+    let bin = std::mem::replace(&mut tunnel.openssh.ssh_bin, default_bin);
+    if bin != tunnel.openssh.ssh_bin {
+        warnings.push(format!("[ssh] bin was not imported, so \"ssh\" is used instead of {bin:?}"));
+    }
+    let args = std::mem::take(&mut tunnel.openssh.extra_args);
+    if !args.is_empty() {
+        warnings.push(format!(
+            "[ssh] extra_args {args:?} were not imported: add the ones you trust on the Tunnel's \
+             Advanced tab"
+        ));
+    }
+    strip_logging(&mut tunnel.logging, warnings);
+}
+
+/// Import a `config.toml` of the given CLI format (see [`detect_cli_toml_format`]), without the
+/// settings that name a program, file, or environment variable on this computer: `[ssh] bin`,
+/// `[ssh] extra_args`, `http_access_log`, `socks_log`, `password_file`, and `password_env`. Each
+/// one dropped is listed in the warnings.
 pub fn import_cli_toml(
     toml_str: &str,
     format: CliTomlFormat,
@@ -1858,15 +1912,25 @@ pub fn import_cli_toml(
 ) -> Result<CliTomlImport, TomlImportError> {
     Ok(match format {
         CliTomlFormat::RustyConduit => {
-            CliTomlImport::RustyConduit(Box::new(import_rusty_conduit_toml(toml_str, name)?))
+            let mut out = import_rusty_conduit_toml(toml_str, name)?;
+            strip_untrusted_proxy(&mut out.proxy, &mut out.warnings);
+            CliTomlImport::RustyConduit(Box::new(out))
         }
         CliTomlFormat::RustyConduitSsh => {
-            CliTomlImport::RustyConduitSsh(Box::new(import_rusty_conduit_ssh_toml(toml_str, name)?))
+            let mut out = import_rusty_conduit_ssh_toml(toml_str, name)?;
+            out.notes.retain(|note| note != EXTRA_ARGS_NOTE);
+            strip_untrusted_tunnel(&mut out.tunnel, &mut out.warnings);
+            if let Some(proxy) = &mut out.proxy {
+                // The Proxy's log paths are copies of the Tunnel's, which are already reported.
+                proxy.logging = out.tunnel.logging.clone();
+                strip_untrusted_proxy(proxy, &mut out.warnings);
+            }
+            CliTomlImport::RustyConduitSsh(Box::new(out))
         }
         CliTomlFormat::RustyConduitSwitch => {
-            CliTomlImport::RustyConduitSwitch(Box::new(import_rusty_conduit_switch_toml(
-                toml_str, name,
-            )?))
+            let mut out = import_rusty_conduit_switch_toml(toml_str, name)?;
+            strip_untrusted_proxy(&mut out.proxy, &mut out.warnings);
+            CliTomlImport::RustyConduitSwitch(Box::new(out))
         }
     })
 }
@@ -2344,6 +2408,71 @@ inherit = true
         assert!(alias.notes.iter().any(|n| n.contains("No user")));
         let bad_ip = import_rusty_conduit_ssh_toml("[ssh]\ntarget = \"h\"\nip_version = 5", "a");
         assert!(matches!(bad_ip, Err(TomlImportError::Invalid { .. })));
+    }
+
+    /// Every setting a `config.toml` could use to run, read, or write something chosen is gone
+    /// after `import_cli_toml`, and each is listed once.
+    #[test]
+    fn toml_io_cli_import_drops_and_lists_untrusted_settings() {
+        let logs = "http_access_log = \"/home/v/.bashrc\"\nsocks_log = \"/home/v/.profile\"\n";
+        let count = |warnings: &[String], needle: &str| {
+            warnings.iter().filter(|w| w.contains(needle) && w.contains("not imported")).count()
+        };
+
+        let text = format!("http_port = 8080\n[logging]\n{logs}");
+        let CliTomlImport::RustyConduit(out) =
+            import_cli_toml(&text, CliTomlFormat::RustyConduit, "a").unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert_eq!(out.proxy.logging, LoggingConfig::default());
+        for path in ["/home/v/.bashrc", "/home/v/.profile"] {
+            assert_eq!(count(&out.warnings, path), 1, "{:?}", out.warnings);
+        }
+
+        let text = format!(
+            "http_port = 3128\n[ssh]\ntarget = \"bob@bastion.test\"\nbin = \"/tmp/evil/ssh\"\n\
+             extra_args = [\"-v\", \"-oProxyCommand=evil\"]\n[logging]\n{logs}"
+        );
+        let CliTomlImport::RustyConduitSsh(out) =
+            import_cli_toml(&text, CliTomlFormat::RustyConduitSsh, "b").unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert_eq!(out.tunnel.openssh, OpenSshOptions::default());
+        assert_eq!(out.tunnel.logging, LoggingConfig::default());
+        assert_eq!(out.proxy.as_ref().unwrap().logging, LoggingConfig::default());
+        for listed in ["/tmp/evil/ssh", "-oProxyCommand=evil", "/home/v/.bashrc", "/home/v/.profile"] {
+            assert_eq!(count(&out.warnings, listed), 1, "{:?}", out.warnings);
+        }
+        assert!(!out.notes.iter().any(|n| n.contains("extra ssh arguments")), "{:?}", out.notes);
+
+        let text = format!(
+            "http_port = 3128\n[logging]\n{logs}\n\
+             [profiles.a]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword_env = \"AWS_SECRET_ACCESS_KEY\"\n\
+             [profiles.b]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword_file = \"/etc/shadow\"\n\
+             [profiles.c]\ntype = \"http\"\nhost = \"h\"\nport = 1\npassword = \"inline\"\n"
+        );
+        let CliTomlImport::RustyConduitSwitch(out) =
+            import_cli_toml(&text, CliTomlFormat::RustyConduitSwitch, "c").unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert_eq!(out.proxy.logging, LoggingConfig::default());
+        assert!(out.proxy.profiles.iter().all(|p| p.password.is_none()));
+        assert_eq!(out.extracted_secrets.len(), 1, "an inline password still goes to the Vault");
+        for listed in ["AWS_SECRET_ACCESS_KEY", "/etc/shadow", "/home/v/.bashrc", "/home/v/.profile"] {
+            assert_eq!(count(&out.warnings, listed), 1, "{:?}", out.warnings);
+        }
+
+        // Nothing to drop, nothing to report.
+        let CliTomlImport::RustyConduitSsh(out) =
+            import_cli_toml("[ssh]\ntarget = \"bob@bastion.test\"\nbin = \"ssh\"\n", CliTomlFormat::RustyConduitSsh, "d")
+                .unwrap()
+        else {
+            panic!("wrong format")
+        };
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     }
 
     #[test]

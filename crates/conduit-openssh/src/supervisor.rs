@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use conduit_core::KnownHostsStore;
+use conduit_core::{KnownHostsStore, OpenSshOptions, ValidateError};
 use conduit_ssh::ScopedAgent;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -54,6 +54,8 @@ pub enum OpenSshError {
     BinaryUnsupported(String),
     #[error("the internal SOCKS bind must be a loopback address such as 127.0.0.1, not {0}")]
     BindNotLoopback(IpAddr),
+    #[error(transparent)]
+    ExtraArgs(#[from] ValidateError),
     #[error(
         "the SOCKS listener on {0} does not belong to the ssh process that was started, so it was \
          not used. A custom ssh program that is a script must start the real ssh with exec"
@@ -312,7 +314,8 @@ impl std::fmt::Debug for OpenSshSupervisor {
 
 impl OpenSshSupervisor {
     /// Starts `ssh` and returns once its SOCKS5 listener answers. The listener must be on a
-    /// loopback address and belong to that very process.
+    /// loopback address and belong to that very process. Extra arguments that a Tunnel could not
+    /// be saved with are refused before anything runs.
     pub async fn start(options: SupervisorOptions) -> Result<Self, OpenSshError> {
         let SupervisorOptions {
             ssh_bin,
@@ -333,6 +336,7 @@ impl OpenSshSupervisor {
         if !bind.is_loopback() {
             return Err(OpenSshError::BindNotLoopback(bind));
         }
+        OpenSshOptions::check_extra_args(&extra_args)?;
         let info = tokio::task::spawn_blocking(move || check_openssh_binary(&ssh_bin))
             .await
             .map_err(io::Error::other)?;
@@ -724,6 +728,34 @@ mod tests {
             let error = OpenSshSupervisor::start(options).await.unwrap_err();
             assert!(matches!(error, OpenSshError::BindNotLoopback(_)), "{error}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn supervisor_refuses_denied_extra_args_before_running_anything() {
+        let dir = RuntimeDir::create().unwrap();
+        let ssh_bin = dir.path().join("ssh");
+        let marker = dir.path().join("ran");
+        crate::binary::write_test_script(&ssh_bin, &format!("touch '{}'", marker.display()));
+        for args in [
+            &["-L", "8080:db:80"][..],
+            &["-R9090:db:90"],
+            &["-D", "0.0.0.0:1080"],
+            &["-p", "2222"],
+            &["-lroot"],
+            &["-oUser=root"],
+            &["-o", "GatewayPorts=yes"],
+            &["evil.example.com"],
+        ] {
+            let mut options = options(ssh_bin.to_str().unwrap());
+            options.extra_args = args.iter().map(ToString::to_string).collect();
+            let error = OpenSshSupervisor::start(options).await.unwrap_err();
+            assert!(
+                matches!(error, OpenSshError::ExtraArgs(ValidateError::IsolationDenylist { .. })),
+                "{args:?}: {error}"
+            );
+        }
+        assert!(!marker.exists(), "ssh must not run");
     }
 
     /// Starts a session whose `ssh`, after printing `stderr`, runs `then` as soon as another

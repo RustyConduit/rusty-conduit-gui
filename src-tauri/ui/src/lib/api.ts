@@ -261,6 +261,11 @@ export const api = {
     call("unlink_proxy_external_toml", { proxyId }),
   reloadProxyExternalToml: (proxyId: ProxyId) =>
     call("reload_proxy_external_toml", { proxyId }),
+  /** `pendingId` names the changes the user was shown; others are never applied. */
+  approveExternalTomlChanges: (proxyId: ProxyId, pendingId: string) =>
+    call("approve_external_toml_changes", { proxyId, pendingId }),
+  dismissExternalTomlChanges: (proxyId: ProxyId, pendingId: string) =>
+    call("dismiss_external_toml_changes", { proxyId, pendingId }),
 
   // Proxies (v2).
   listProxies: () => call("list_proxies"),
