@@ -17,8 +17,11 @@ REQUIRED_JOBS = {
     "release.yml": {"verify", "version", "package", "release"},
 }
 CI_OSES = {"ubuntu-26.04", "macos-latest", "windows-latest"}
-# Linux packages are built in this container, whose glibc (2.35) is the oldest supported.
-LINUX_CONTAINER = "ubuntu:22.04"
+# Linux packages are built in this container, whose glibc (2.35) is the oldest supported. It is
+# pinned by digest; change it here, in ci.yml, and in release.yml together.
+LINUX_CONTAINER = (
+    "ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f"
+)
 FRONTEND_COMMANDS = ("npm ci", "npm run check", "npm test", "npm run build")
 CI_COMMANDS = (
     "cargo clippy --workspace --all-targets -- -D warnings",

@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
-  # Cargo.toml pulls rusty-conduit-engine by tag (v0.10.0); fetching it with the
+  # Cargo.toml pulls rusty-conduit-engine by tag (v0.11.0); fetching it with the
   # git CLI is more reliable on CI runners than Cargo's built-in git client.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   CARGO_TERM_COLOR: always
@@ -62,7 +62,7 @@ jobs:
         include:
           - name: linux-x64
             os: ubuntu-26.04
-            container: ubuntu:22.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
             stage_args: --target x86_64-unknown-linux-gnu
@@ -70,7 +70,7 @@ jobs:
             artifacts: deb/*.deb rpm/*.rpm appimage/*.AppImage
           - name: linux-arm64
             os: ubuntu-26.04-arm
-            container: ubuntu:22.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             target: aarch64-unknown-linux-gnu
             rust_targets: aarch64-unknown-linux-gnu
             stage_args: --target aarch64-unknown-linux-gnu
@@ -125,8 +125,18 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl dpkg-dev file g++ gcc git lsb-release make pkg-config sudo wget \
             xdg-utils xz-utils zstd
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-            sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          # A checked file, not the install script that https://sh.rustup.rs serves.
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) sha256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+            aarch64) sha256=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+            *) echo "::error::No rustup checksum for $arch"; exit 1 ;;
+          esac
+          curl --proto '=https' --tlsv1.2 -sSf -o /tmp/rustup-init \
+            "https://static.rust-lang.org/rustup/archive/1.29.4/$arch-unknown-linux-gnu/rustup-init"
+          echo "$sha256  /tmp/rustup-init" | sha256sum --check --strict
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --profile minimal --default-toolchain none --no-modify-path
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           # GitHub mounts the runner's own tools here, built for its newer glibc. Use an empty folder,
           # so that setup-python downloads the build for this container.
@@ -314,6 +324,9 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: write
+      # Sign build provenance, which `gh attestation verify` checks.
+      id-token: write
+      attestations: write
     steps:
       - name: Download bundles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -335,6 +348,12 @@ jobs:
           name: checksums
           path: dist/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/*
 
       - name: Create draft GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)

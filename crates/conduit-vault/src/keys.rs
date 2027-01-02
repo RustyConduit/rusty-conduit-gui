@@ -194,6 +194,36 @@ pub fn import_key(input: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey,
     })
 }
 
+/// Smallest RSA modulus accepted for a newly imported key, in bits.
+const MIN_RSA_BITS: usize = 2048;
+
+/// Refuse a key that is too weak to add: DSA, or RSA below 2048 bits.
+///
+/// [`import_key`] does not call this, because it also reads keys already in the vault and keys
+/// from backups, which must stay usable.
+pub fn check_key_strength(key: &PrivateKey) -> Result<(), VaultError> {
+    let advice = "generate an Ed25519 key instead";
+    if key.algorithm() == Algorithm::Dsa {
+        return Err(VaultError::Key {
+            reason: format!("DSA keys are too weak and SSH servers no longer accept them; {advice}"),
+        });
+    }
+    if let Some(rsa) = key.public_key().key_data().rsa() {
+        // The encoding adds a zero byte in front of a number whose first bit is set.
+        let modulus = rsa.n().as_bytes();
+        let modulus = modulus.strip_prefix(&[0]).unwrap_or(modulus);
+        let bits = modulus.first().map_or(0, |b| modulus.len() * 8 - b.leading_zeros() as usize);
+        if bits < MIN_RSA_BITS {
+            return Err(VaultError::Key {
+                reason: format!(
+                    "this RSA key has {bits} bits, and at least {MIN_RSA_BITS} are required; {advice}"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Import an OpenSSH private key, verifying the passphrase if it is encrypted.
 fn import_openssh(pem: &str, passphrase: Option<&[u8]>) -> Result<(PrivateKey, KeyInfo), VaultError> {
     let key = PrivateKey::from_openssh(pem).map_err(|e| KeyError::Parse {

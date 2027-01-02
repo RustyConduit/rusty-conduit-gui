@@ -294,6 +294,7 @@ impl AppController {
         }
         let (key, info) =
             conduit_vault::import_key(pem.as_str(), passphrase.as_ref().map(SecretInput::as_bytes))?;
+        conduit_vault::check_key_strength(&key)?;
         self.store_key(name, &key, info, source, Timestamp::now())
     }
 
@@ -667,6 +668,22 @@ mod tests {
         ));
         assert_eq!(c.list_keys().len(), 1);
         assert_eq!(c.vault_read().record_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn keys_import_refuses_weak_keys_but_a_backup_restores_them() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let weak = include_str!("../../../crates/conduit-vault/tests/fixtures/rsa/openssh-1024");
+        let error = c
+            .import_key_pem("weak", SecretInput::new(weak), None, KeySource::Pasted)
+            .unwrap_err();
+        assert!(error.to_string().contains("1024 bits"), "{error}");
+        assert_eq!(c.vault_read().record_count(), 0);
+
+        let (key, info) = conduit_vault::import_key(weak, None).unwrap();
+        let entry = BackupKey::from_key("weak", &key, &info, "Pasted", 0);
+        assert_eq!(c.restore_entries(&[entry]).unwrap(), (1, 0));
     }
 
     #[tokio::test]

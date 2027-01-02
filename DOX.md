@@ -245,13 +245,14 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Project Contract
 
 - Cargo workspace at the repository root (`Cargo.toml`); members are `crates/*` and `src-tauri`. Shared dependency versions live in `[workspace.dependencies]`; pin them there, not in member crates.
-- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (tag `v0.10.0`, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
+- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (tag `v0.11.0`, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
 - Business logic lives in `crates/*`, which stay UI-agnostic. `src-tauri` only adapts them, and `src-tauri/ui` only talks to the backend over Tauri IPC.
 - The app never reads or writes `~/.ssh/config`, `~/.ssh/id_*`, `~/.ssh/known_hosts`, or the ambient `SSH_AUTH_SOCK`. Secrets live only in the vault, are referenced by UUID, and never appear in logs, exports, or UI state in clear.
 - Crypto stays pure Rust: no C crypto library may enter the dependency graph.
+- CI tools are pinned: actions by commit, the Linux container by digest (also in `scripts/validate-release-config.py`), rustup and `cargo-audit` by SHA-256. Never pipe a downloaded script into a shell. `cargo-audit` fails CI on a known vulnerability in `Cargo.lock`; fix it with `cargo update -p <crate>`.
 - Versions: `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `src-tauri/ui/package.json` hold the same plain `X.Y.Z` (MSI and RPM reject labels). Release tags are `vX.Y.Z` or `vX.Y.Z-<label>` (`v0.2.0-beta.6`), and the tag's full version is the release version: `scripts/release-version.py` derives and checks it, and `release.yml` passes it as `CONDUIT_RELEASE_VERSION` to the About page, `--version`, and every release asset's file name, and marks labelled tags as pre-releases. Never ship an asset or build whose version differs from its tag; anything built outside `release.yml` reports `X.Y.Z-dev`.
 - Root-owned files: `scripts/` (CI and release helpers, run from the repo root), `.github/workflows/` (`ci.yml` gates every push and pull request; `release.yml` runs it on `v*` tags, then packages), and `docs/` (`USER-GUIDE.md`, `DEVELOPMENT.md`, `RELEASING.md`, `TODO.md`, and design proposals such as `FUTURE-EXPORTER.md`).
-- Requirements: Rust stable, Node 26, Python 3 (PyYAML for `scripts/validate-release-config.py`). On Linux, the WebKitGTK, AppIndicator, librsvg, patchelf, D-Bus, and GTK 3 dev packages listed in `docs/DEVELOPMENT.md`.
+- Requirements: Rust stable, Node 26, Python 3 (PyYAML for `scripts/validate-release-config.py`; CI installs it from the hashes in `scripts/requirements-ci.txt`). On Linux, the WebKitGTK, AppIndicator, librsvg, patchelf, D-Bus, and GTK 3 dev packages listed in `docs/DEVELOPMENT.md`.
 
 ### Verification
 

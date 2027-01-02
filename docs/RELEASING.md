@@ -10,7 +10,7 @@ This runbook covers how to cut a release, build installers locally, configure si
 | macOS | Universal (`lipo`) | `.dmg`, `.app.tar.gz` | `macos-latest` |
 | Linux | x64, arm64 | `.deb`, `.rpm`, `.AppImage` | `ubuntu-26.04`, `ubuntu-26.04-arm`, both in an `ubuntu:22.04` container |
 
-Every release also includes `SHA256SUMS.txt`.
+Every release also includes `SHA256SUMS.txt`, and a signed build provenance attestation for every file. Check one with `gh attestation verify <file> --repo RustyConduit/rusty-conduit-gui`.
 
 Every asset is named with the tag's full version, for example `Rusty-Conduit-GUI_0.2.0-beta.6_amd64.deb` or `Rusty-Conduit-GUI-0.2.0-beta.6-1.x86_64.rpm` for tag `v0.2.0-beta.6`.
 
@@ -51,7 +51,7 @@ python3 scripts/release-version.py --ref-type tag --ref-name v0.2.0-beta.6
 The workspace `Cargo.toml` pulls the shared engine, `rusty-conduit-engine`, from a pinned tag:
 
 ```toml
-rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.10.0", features = ["import"] }
+rusty-conduit-engine = { git = "https://github.com/RustyConduit/rusty-conduit-engine", tag = "v0.11.0", features = ["import"] }
 ```
 
 No sibling checkout is needed, locally or in CI. Cargo fetches that tag on the first build, and `Cargo.lock` records the exact commit.
@@ -149,7 +149,7 @@ Linux builds run in an `ubuntu:22.04` container (GitHub is retiring its Ubuntu 2
    ```
 
 4. Wait for the workflow. It checks the tag against the version files, runs the CI gates, builds all five targets, smoke-tests them, and creates a **draft** GitHub Release (a pre-release for a labelled tag) whose assets carry the tag's version.
-5. Download the draft's files and verify them with `sha256sum --check SHA256SUMS.txt`.
+5. Download the draft's files and verify them with `sha256sum --check SHA256SUMS.txt` and `gh attestation verify`.
 6. Complete the checklist below.
 7. Edit the release notes and publish the draft.
 

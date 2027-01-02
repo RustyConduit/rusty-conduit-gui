@@ -1,0 +1,8 @@
+# PyYAML for scripts/validate-release-config.py, as ci.yml installs it: prebuilt wheels for
+# Python 3.14, checked by hash. A new PyYAML or Python version needs the new hashes from
+# https://pypi.org/project/PyYAML/#files.
+# In order: Linux x86_64, macOS arm64, Windows x86_64.
+pyyaml==6.0.5 \
+    --hash=sha256:33a42822785818bfb7622680a044ac602ff6552c4fd42b126d6ffeee0829e041 \
+    --hash=sha256:cc7d000b00dad317f2a7498e5a1dad502aab02e1e174e6bd209e9c7b4eaece4b \
+    --hash=sha256:141dbb7ddd9207ca020721adc8e4ab8ace1e05303a9c92d0d22f1a40201d30e1

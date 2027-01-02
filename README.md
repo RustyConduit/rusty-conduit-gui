@@ -74,7 +74,7 @@ Download installers and packages from **[Releases](https://github.com/RustyCondu
 
 Pair it in your browser with **[AirSwitch](https://airswitch.lazyway.io/)** to route chosen sites through RustyConduit in one click. Prefer headless binaries or Docker containers? See the **[RustyConduit CLI family](https://github.com/RustyConduit/rusty-conduit-series)**.
 
-Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace embedding [`rusty-conduit-engine`](https://github.com/RustyConduit/rusty-conduit-engine) (`v0.10.0`). Replaces the earlier **Rusty Conduit (SSH)** app (`rusty-conduit-ssh-gui` `v0.1.0`; first launch migrates your vault and sessions automatically).
+Built with Tauri v2, Svelte 5, and TypeScript over a UI-agnostic Rust workspace embedding [`rusty-conduit-engine`](https://github.com/RustyConduit/rusty-conduit-engine) (`v0.11.0`). Replaces the earlier **Rusty Conduit (SSH)** app (`rusty-conduit-ssh-gui` `v0.1.0`; first launch migrates your vault and sessions automatically).
 
 ## Documentation
 
