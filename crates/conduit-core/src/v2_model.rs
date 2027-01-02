@@ -406,28 +406,7 @@ const ROUTE_DIRECT: &str = "direct";
 
 /// A rule with no matchers set, sending traffic to `target`.
 pub fn rule_to_target(target: RouteTarget) -> RoutingRule {
-    RuleConfig {
-        name: None,
-        inbound: None,
-        host: None,
-        host_wildcard: None,
-        host_regex: None,
-        cidr: None,
-        ip: None,
-        port: None,
-        host_levels: None,
-        bypass: None,
-        weekday: None,
-        time: None,
-        url_wildcard: None,
-        url_regex: None,
-        keyword: None,
-        match_all: false,
-        disabled: false,
-        resolve_dns: None,
-        bypass_mitm: false,
-        target,
-    }
+    RuleConfig::new(target)
 }
 
 /// Serialize [`Proxy::routing`] with every table's `rules` and `resolve_dns` / `inherit`, and every
@@ -666,11 +645,9 @@ mod tests {
 
     #[test]
     fn proxy_routing_serializes_default_fields_in_full() {
-        let routing = RoutingTablesConfig {
-            rules: vec![rule_to_target(RouteOneOrMany::One("block".into()))],
-            http: Some(RoutingTable::default()),
-            ..RoutingTablesConfig::default()
-        };
+        let mut routing = RoutingTablesConfig::default();
+        routing.rules = vec![rule_to_target(RouteOneOrMany::One("block".into()))];
+        routing.http = Some(RoutingTable::default());
         let proxy = Proxy { routing, ..Proxy::default() };
         let value = serde_json::to_value(&proxy).unwrap();
         assert_eq!(
@@ -883,14 +860,14 @@ mod tests {
             RoutePortSpec::Port(443),
             RoutePortSpec::Range("8000-8080".into()),
         ]));
-        rule.host_levels = Some(RouteHostLevels { min: Some(2), max: None });
+        rule.host_levels = Some(RouteHostLevels::new(Some(2), None));
         rule.resolve_dns = Some(true);
         proxy.routing.rules.push(rule);
-        proxy.routing.socks = Some(RoutingTable {
-            default: Some(RouteOneOrMany::One("ssh".into())),
-            inherit: true,
-            rules: vec![rule_to_target(RouteOneOrMany::One("block".into()))],
-        });
+        let mut table = RoutingTable::default();
+        table.default = Some(RouteOneOrMany::One("ssh".into()));
+        table.inherit = true;
+        table.rules = vec![rule_to_target(RouteOneOrMany::One("block".into()))];
+        proxy.routing.socks = Some(table);
         assert_eq!(round_trip(&proxy), proxy);
     }
 
@@ -963,6 +940,17 @@ mod tests {
     fn migrate_tunnel_profiles_rewrites_all_refs_and_removes_tunnel_entries() {
         let tid = TunnelId::new();
         let wire = tunnel_target_name(tid);
+        let mut http = RoutingTable::default();
+        http.default = Some(RouteOneOrMany::One("ssh".into()));
+        http.inherit = true;
+        http.rules = vec![rule_to_target(RouteOneOrMany::One("ssh".into()))];
+        let mut socks = RoutingTable::default();
+        socks.default = Some(RouteOneOrMany::Many(vec!["ssh".into(), "direct".into()]));
+        socks.rules = vec![rule_to_target(RouteOneOrMany::One("direct".into()))];
+        let mut routing = RoutingTablesConfig::all_to("ssh");
+        routing.rules = vec![rule_to_target(RouteOneOrMany::Many(vec!["corp".into(), "ssh".into()]))];
+        routing.http = Some(http);
+        routing.socks = Some(socks);
         let mut proxy = Proxy {
             name: "work".into(),
             profiles: vec![
@@ -1001,24 +989,7 @@ mod tests {
                     color: None,
                 },
             ],
-            routing: RoutingTablesConfig {
-                default: RouteOneOrMany::One("ssh".into()),
-                resolve_dns: false,
-                rules: vec![rule_to_target(RouteOneOrMany::Many(vec![
-                    "corp".into(),
-                    "ssh".into(),
-                ]))],
-                http: Some(RoutingTable {
-                    default: Some(RouteOneOrMany::One("ssh".into())),
-                    inherit: true,
-                    rules: vec![rule_to_target(RouteOneOrMany::One("ssh".into()))],
-                }),
-                socks: Some(RoutingTable {
-                    default: Some(RouteOneOrMany::Many(vec!["ssh".into(), "direct".into()])),
-                    inherit: false,
-                    rules: vec![rule_to_target(RouteOneOrMany::One("direct".into()))],
-                }),
-            },
+            routing,
             ..Proxy::default()
         };
 

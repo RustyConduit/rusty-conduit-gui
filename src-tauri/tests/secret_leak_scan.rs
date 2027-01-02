@@ -13,7 +13,7 @@ use conduit_blocklists::{Download, Fetch};
 use conduit_core::{
     AuthMethod, CliTomlFormat, ForwardConfig, HopEntry, HostKeyLookup, HostKeyRecord, HostProfile, KeyId,
     KeySource, KnownHostsStore, ListenerConfig, MitmCaId, MitmConfig, Proxy, ProxyInboundAuth, RouteInbound,
-    RouteOneOrMany, RoutingRule, RoutingTablesConfig, SecretRef, Timestamp, Tunnel, TunnelId,
+    RouteOneOrMany, RoutingTablesConfig, SecretRef, Timestamp, Tunnel, TunnelId,
     TunnelStartMode, UpstreamKind, UpstreamPasswordSource, UpstreamProfile,
 };
 use conduit_openssh::{write_config, write_known_hosts, ConfigHop, SessionConfig};
@@ -658,6 +658,11 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
         color: None,
     };
     let proxy_port = free_port();
+    let mut rule = conduit_core::rule_to_target(RouteOneOrMany::One("corp".into()));
+    rule.name = Some("corp-rule".into());
+    rule.host = Some(RouteOneOrMany::One("intranet.example".into()));
+    let mut routing = RoutingTablesConfig::all_to("direct");
+    routing.rules.push(rule);
     let draft = Proxy {
         name: "leaky-proxy".into(),
         listeners: ListenerConfig {
@@ -684,15 +689,7 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
                 color: None,
             },
         ],
-        routing: RoutingTablesConfig {
-            default: RouteOneOrMany::One("direct".into()),
-            rules: vec![RoutingRule {
-                name: Some("corp-rule".into()),
-                host: Some(RouteOneOrMany::One("intranet.example".into())),
-                ..conduit_core::rule_to_target(RouteOneOrMany::One("corp".into()))
-            }],
-            ..RoutingTablesConfig::default()
-        },
+        routing,
         ..Proxy::default()
     };
     let saved = fx.controller.upsert_proxy(draft).await.unwrap().profile;

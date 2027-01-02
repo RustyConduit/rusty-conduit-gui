@@ -62,11 +62,7 @@ pub fn tunnel_to_engine_config(tunnel: &Tunnel) -> Result<EngineConfig, MappingE
         LogFormat::from_str(&tunnel.logging.format).map_err(MappingError::InvalidLogFormat)?;
 
     let k = &tunnel.keepalive;
-    let keepalive = (!k.tcp_keepalive.is_zero()).then_some(KeepaliveSettings {
-        idle: k.tcp_keepalive,
-        interval: k.tcp_keepalive_interval,
-        retries: k.tcp_keepalive_retries,
-    });
+    let keepalive = (!k.tcp_keepalive.is_zero()).then_some(KeepaliveSettings::new(k.tcp_keepalive, k.tcp_keepalive_interval, k.tcp_keepalive_retries));
     let (http_port, socks_port) = forward.effective_ports();
     let (reverse_http_port, reverse_socks_port) = reverse.effective_ports();
     let mitm_enabled = forward.enabled && tunnel.mitm.is_some();
@@ -131,11 +127,7 @@ pub fn tunnel_to_engine_config(tunnel: &Tunnel) -> Result<EngineConfig, MappingE
 /// The Proxy's TCP keepalive (`None` when `tcp_keepalive` is `0`).
 fn proxy_keepalive(proxy: &Proxy) -> Option<KeepaliveSettings> {
     let n = &proxy.network;
-    (!n.tcp_keepalive.is_zero()).then_some(KeepaliveSettings {
-        idle: n.tcp_keepalive,
-        interval: n.tcp_keepalive_interval,
-        retries: n.tcp_keepalive_retries,
-    })
+    (!n.tcp_keepalive.is_zero()).then_some(KeepaliveSettings::new(n.tcp_keepalive, n.tcp_keepalive_interval, n.tcp_keepalive_retries))
 }
 
 /// Map a Proxy's listeners and network keepalive into engine [`ServerOptions`].
@@ -378,7 +370,7 @@ fn profile_config(
                 let pw = passwords.get(&p.name).ok_or_else(|| {
                     MappingError::MissingUpstreamPassword { profile: p.name.clone() }
                 })?;
-                cfg.password = Some(pw.as_str().to_string());
+                cfg.password = Some(pw.clone().into());
             }
         }
     }
@@ -649,7 +641,7 @@ mod tests {
         let input = proxy_to_routing_input(&proxy, &pw, &[]).unwrap();
         let p = &input.profiles;
         assert_eq!(p["vaulted"].kind, ProfileType::Http);
-        assert_eq!(p["vaulted"].password.as_deref(), Some("s3cret"));
+        assert_eq!(p["vaulted"].password, Some("s3cret".into()));
         assert_eq!(p["vaulted"].host.as_deref(), Some("proxy.example"));
         assert_eq!(p["vaulted"].port, Some(8080));
         assert_eq!(p["vaulted"].username.as_deref(), Some("me"));
@@ -901,22 +893,13 @@ mod tests {
         ]));
         rule.host_wildcard = Some(RouteOneOrMany::One("*.corp.example".into()));
 
-        let mut proxy = Proxy {
-            name: "p".into(),
-            profiles: Vec::new(),
-            routing: RoutingTablesConfig {
-                default: RouteOneOrMany::One(t1_wire.clone()),
-                resolve_dns: false,
-                rules: vec![rule],
-                http: Some(RoutingTable {
-                    default: Some(RouteOneOrMany::One(f1_wire.clone())),
-                    inherit: true,
-                    rules: Vec::new(),
-                }),
-                socks: None,
-            },
-            ..Proxy::default()
-        };
+        let mut http = RoutingTable::default();
+        http.default = Some(RouteOneOrMany::One(f1_wire.clone()));
+        http.inherit = true;
+        let mut routing = RoutingTablesConfig::all_to(t1_wire.clone());
+        routing.rules = vec![rule];
+        routing.http = Some(http);
+        let mut proxy = Proxy { name: "p".into(), profiles: Vec::new(), routing, ..Proxy::default() };
 
         assert_eq!(proxy_referenced_tunnels(&proxy), vec![t1, t2]);
         assert_eq!(proxy_referenced_forwards(&proxy), vec![(t2, f1)]);
@@ -936,11 +919,9 @@ mod tests {
         Router::from_input(&input).unwrap();
 
         // Also ensure no duplicate entries if referenced again.
-        proxy.routing.socks = Some(RoutingTable {
-            default: Some(RouteOneOrMany::One(t1_wire)),
-            inherit: false,
-            rules: Vec::new(),
-        });
+        let mut table = RoutingTable::default();
+        table.default = Some(RouteOneOrMany::One(t1_wire));
+        proxy.routing.socks = Some(table);
         assert_eq!(proxy_referenced_tunnels(&proxy), vec![t1, t2]);
     }
 
@@ -982,7 +963,7 @@ mod tests {
         let router = Router::from_input(&input).unwrap();
 
         let resolved = |inbound: Inbound, scheme: Option<&str>| {
-            let req = RouteRequest { inbound, host: "example.com", port: 443, scheme, url: None };
+            let req = RouteRequest::new(inbound, "example.com", 443).with_scheme(scheme);
             router.route(&req).unwrap().targets[0].profile.clone()
         };
         assert_eq!(resolved(Inbound::Http, Some("http")), http_wire);

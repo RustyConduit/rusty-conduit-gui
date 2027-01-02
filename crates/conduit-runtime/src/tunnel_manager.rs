@@ -36,7 +36,7 @@ use rusty_conduit_engine::filter::HostFilter;
 use rusty_conduit_engine::logging::{AccessLogger, Logger, ProxyDirection};
 use rusty_conduit_engine::mitm::MitmState;
 use rusty_conduit_engine::routing::{
-    OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingInput, RoutingSetupError,
+    ProfileConfig, ProfileType, RoutingConfig, RoutingInput, RoutingSetupError,
     RoutingState, SharedRouting, DEFAULT_CONNECT_TIMEOUT,
 };
 use rusty_conduit_engine::server::{EngineHandlers, ProtocolHandlers, Server, ShutdownReport};
@@ -256,10 +256,7 @@ impl UpstreamDialer for FilteredTunnelDialer {
                 guard.as_ref().and_then(|f| f.check_host(&host).err())
             };
             if let Some(denied) = denied {
-                return Err(RouteBlocked {
-                    profile: format!("{} ({denied})", self.inner.redacted_upstream()),
-                }
-                .into_io());
+                return Err(RouteBlocked::new(format!("{} ({denied})", self.inner.redacted_upstream())).into_io());
             }
             self.inner.connect(&host, port, timeout).await
         })
@@ -390,10 +387,7 @@ fn tunnel_forward_routing(
     let input = {
         let mut routing_input = RoutingInput::default();
         routing_input.profiles = profiles;
-        routing_input.routing = RoutingConfig {
-            default: OneOrMany::One(TUNNEL_PROFILE.to_string()),
-            ..RoutingConfig::default()
-        };
+        routing_input.routing = RoutingConfig::all_to(TUNNEL_PROFILE);
         routing_input.filter = cfg.forward_filter.clone();
         routing_input.mitm_enabled = cfg.mitm_enabled;
         routing_input.listeners = Vec::new();
@@ -482,7 +476,7 @@ impl TunnelStack {
                     Ok(state) => {
                         state.cache.set_logger(logger.clone());
                         if let Some(warning) = mitm_tls_warning(&cfg.mitm_options.upstream_tls) {
-                            logger.error(warning);
+                            logger.warn(warning);
                         }
                         Some(state)
                     }

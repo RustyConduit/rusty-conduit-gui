@@ -1182,10 +1182,7 @@ pub fn import_rusty_conduit_ssh_toml(
                 bypass: Vec::new(),
                 color: None,
             }],
-            routing: RoutingTablesConfig {
-                default: RouteOneOrMany::One(SSH_TUNNEL_PROFILE.to_string()),
-                ..RoutingTablesConfig::default()
-            },
+            routing: RoutingTablesConfig::all_to(SSH_TUNNEL_PROFILE),
             filter,
             block_private_networks,
             socks_block_web,
@@ -2563,10 +2560,7 @@ inherit = true
                 bypass: Vec::new(),
                 color: None,
             }],
-            routing: RoutingTablesConfig {
-                default: RouteOneOrMany::One("ssh".into()),
-                ..RoutingTablesConfig::default()
-            },
+            routing: RoutingTablesConfig::all_to("ssh"),
             filter: GlobalFilterConfig::Block(vec!["*.ads".into()]),
             ..Proxy::default()
         };
