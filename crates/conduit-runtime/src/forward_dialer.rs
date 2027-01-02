@@ -95,10 +95,7 @@ impl UpstreamDialer for TunnelForwardDialer {
                 guard.as_ref().and_then(|f| f.check_host(&host).err())
             };
             if let Some(denied) = denied {
-                return Err(RouteBlocked {
-                    profile: format!("{} ({denied})", self.redacted_upstream()),
-                }
-                .into_io());
+                return Err(RouteBlocked::new(format!("{} ({denied})", self.redacted_upstream())).into_io());
             }
 
             // (b) Look up the current PortForward by id (must be Local + HTTP/SOCKS5).

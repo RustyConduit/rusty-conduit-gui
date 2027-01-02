@@ -146,15 +146,9 @@ mod tests {
 
     #[test]
     fn spec_brackets_ipv6_and_maps_to_remote_forward() {
-        let forward = ReverseForward {
-            remote: "127.0.0.1:8080".parse().unwrap(),
-            local: "127.0.0.1:50000".parse().unwrap(),
-        };
+        let forward = ReverseForward::new("127.0.0.1:8080".parse().unwrap(), "127.0.0.1:50000".parse().unwrap());
         assert_eq!(forward.spec(), "127.0.0.1:8080:127.0.0.1:50000");
-        let v6 = ReverseForward {
-            remote: "[::1]:8080".parse().unwrap(),
-            ..forward
-        };
+        let v6 = ReverseForward::new("[::1]:8080".parse().unwrap(), forward.local);
         assert_eq!(v6.spec(), "[::1]:8080:127.0.0.1:50000");
         let remote = to_remote_forward(&forward);
         assert_eq!(remote.remote, forward.remote);
@@ -201,13 +195,7 @@ mod tests {
     /// Routes and dials `host:port` through `state` the way the engines do.
     async fn dial(state: &RoutingState, host: &str, port: u16) -> std::io::Result<()> {
         let decision = state
-            .resolve(&RouteRequest {
-                inbound: Inbound::Http,
-                host,
-                port,
-                scheme: None,
-                url: None,
-            })
+            .resolve(&RouteRequest::new(Inbound::Http, host, port))
             .map_err(access_denied_error)?;
         let chain = state.registry.chain_for(&decision.targets).unwrap();
         chain

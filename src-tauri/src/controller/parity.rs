@@ -179,6 +179,7 @@ pub fn test_filter_rules(
                         format!("destination {target} is not in the blocklist")
                     }
                 }
+                _ => format!("destination {target} is allowed"),
             };
             (true, reason)
         }

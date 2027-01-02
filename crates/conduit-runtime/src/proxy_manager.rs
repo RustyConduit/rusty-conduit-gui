@@ -41,7 +41,7 @@ use rusty_conduit_engine::mitm::MitmState;
 use rusty_conduit_engine::net::SelfLoopGuard;
 use rusty_conduit_engine::router::{ParsedTarget, RouteRequest, Router};
 use rusty_conduit_engine::routing::{
-    OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingInput, RoutingState,
+    ProfileConfig, ProfileType, RoutingConfig, RoutingInput, RoutingState,
     SharedRouting, TrafficSnapshot, PROFILE_BLOCK, PROFILE_DIRECT,
 };
 use rusty_conduit_engine::server::{EngineHandlers, ProtocolHandlers, Server, ShutdownReport};
@@ -406,15 +406,9 @@ fn override_state(
         }
         _ => None,
     };
-    input.routing = RoutingConfig {
-        default: OneOrMany::One(profile.to_string()),
-        ..RoutingConfig::default()
-    };
+    input.routing = RoutingConfig::all_to(profile);
     let router = Router::from_input(&input).map_err(|e| ProxyError::Routing(e.to_string()))?;
-    let mut state = RoutingState {
-        router: Arc::new(router),
-        ..saved.clone()
-    };
+    let mut state = saved.clone().with_router(router);
     if let Some(dialer) = extra_dialer {
         if saved.registry.get(profile).is_none() {
             state = state.with_external(profile.to_string(), dialer);
@@ -1079,7 +1073,7 @@ impl ProxyManager {
         if let Some(m) = &mitm {
             m.cache.set_logger(logger.clone());
             if let Some(warning) = tls_warning {
-                logger.error(warning);
+                logger.warn(warning);
             }
         }
         for notice in state.router.notices() {
@@ -1462,13 +1456,9 @@ impl ProxyManager {
             inner.set_blocklists(&mut input, proxy, None)?;
         }
         let router = Router::from_input(&input).map_err(|e| ProxyError::Routing(e.to_string()))?;
-        let request = RouteRequest {
-            inbound,
-            host: &target.host,
-            port: target.port,
-            scheme: target.scheme.as_deref(),
-            url: target.url.as_deref(),
-        };
+        let request = RouteRequest::new(inbound, &target.host, target.port)
+            .with_scheme(target.scheme.as_deref())
+            .with_url(target.url.as_deref());
         let decision = match router.route(&request) {
             Ok(decision) => decision,
             Err(denied) => {
@@ -1888,21 +1878,13 @@ mod tests {
     fn access_records_seq_survives_clear() {
         use rusty_conduit_engine::logging::SocksLogRecord;
         let record = || {
-            AccessRecord::Socks(SocksLogRecord {
-                ts: std::time::SystemTime::UNIX_EPOCH.into(),
-                direction: None,
-                client: SocketAddr::from(([127, 0, 0, 1], 1)),
-                proto: "socks5".into(),
-                cmd: "CONNECT".into(),
-                target: "example.com:443".into(),
-                rule: String::new(),
-                profile: "direct".into(),
-                upstream: "direct".into(),
-                status: "ok".into(),
-                bytes_in: 0,
-                bytes_out: 0,
-                duration_ms: 0,
-            })
+            AccessRecord::Socks(SocksLogRecord::new(
+                std::time::SystemTime::UNIX_EPOCH.into(),
+                SocketAddr::from(([127, 0, 0, 1], 1)),
+                "socks5",
+                "CONNECT",
+                "example.com:443",
+            ))
         };
         let buffer = AccessRecordBuffer::new(4);
         buffer.push(record());

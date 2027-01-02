@@ -120,11 +120,9 @@ pub(crate) fn normalize(
     .validate()
     .map_err(unusable)?;
 
-    let key = ca.key_pair().map_err(unusable)?;
     // Written here rather than by `serialize_pem`, which uses CRLF on Windows: the stored PEM
     // has the same LF line endings on every platform.
-    let key_der = Zeroizing::new(key.serialize_der());
-    let key_pem = pem_block("PRIVATE KEY", &key_der);
+    let key_pem = pem_block("PRIVATE KEY", &ca.key_pkcs8_der());
     let mut pem = Zeroizing::new(String::new());
     for cert in ca.chain() {
         pem.push_str(&pem_block("CERTIFICATE", cert.as_ref()));

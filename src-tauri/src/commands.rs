@@ -1479,7 +1479,7 @@ mod tests {
     #[test]
     fn every_v2_ipc_command_works_and_no_response_leaks_a_secret() {
         use conduit_core::{
-            ListenerConfig, RouteOneOrMany, RoutingTablesConfig, TunnelStartMode, UpstreamKind,
+            ListenerConfig, RoutingTablesConfig, TunnelStartMode, UpstreamKind,
             UpstreamPasswordSource,
         };
         use crate::controller::test_support::hop;
@@ -1553,7 +1553,7 @@ mod tests {
                     color: None,
                 },
             ],
-            routing: RoutingTablesConfig { default: RouteOneOrMany::One("direct".into()), ..RoutingTablesConfig::default() },
+            routing: RoutingTablesConfig::all_to("direct"),
             ..Proxy::default()
         };
         let saved = ipc.ok("upsert_proxy", json!({ "profile": proxy }));

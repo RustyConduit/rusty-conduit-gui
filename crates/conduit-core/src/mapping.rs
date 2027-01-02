@@ -120,20 +120,20 @@ pub fn mitm_bypass_hosts(mitm: &MitmConfig) -> Result<Vec<FilterRule>, MappingEr
     parse_rules("mitm_bypass_hosts", &mitm.bypass_hosts)
 }
 
-/// The startup warning for upstream TLS verification that skips certificate checks, in the
-/// CLIs' `WARN:` wording (`None` when every upstream certificate is verified).
+/// The startup warning for upstream TLS verification that skips certificate checks, worded as in
+/// the CLIs (`None` when every upstream certificate is verified). Log it at `WARN`.
 pub fn mitm_tls_warning(upstream_tls: &UpstreamTlsVerification) -> Option<String> {
     match upstream_tls {
         UpstreamTlsVerification::Strict => None,
         UpstreamTlsVerification::AllowInsecureHosts(rules) if rules.is_empty() => None,
         UpstreamTlsVerification::AllowInsecureHosts(rules) => Some(format!(
-            "WARN: MITM upstream TLS certificate verification is skipped for {} insecure host \
+            "MITM upstream TLS certificate verification is skipped for {} insecure host \
              rule(s): {}",
             rules.len(),
             rules.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
         )),
         UpstreamTlsVerification::InsecureAll => Some(
-            "WARN: MITM blind-trust mode is enabled: upstream HTTPS certificates will NOT be \
+            "MITM blind-trust mode is enabled: upstream HTTPS certificates will NOT be \
              verified for any destination"
                 .to_string(),
         ),
@@ -178,11 +178,7 @@ pub fn to_engine_config(profile: &SessionProfile) -> Result<EngineConfig, Mappin
     let (reverse_http_port, reverse_socks_port) = profile.reverse.effective_ports();
 
     let tunnel = &profile.tunnel;
-    let keepalive = (!tunnel.tcp_keepalive.is_zero()).then_some(KeepaliveSettings {
-        idle: tunnel.tcp_keepalive,
-        interval: tunnel.tcp_keepalive_interval,
-        retries: tunnel.tcp_keepalive_retries,
-    });
+    let keepalive = (!tunnel.tcp_keepalive.is_zero()).then_some(KeepaliveSettings::new(tunnel.tcp_keepalive, tunnel.tcp_keepalive_interval, tunnel.tcp_keepalive_retries));
 
     let defaults = MitmOptions::default();
     let mitm_options = {
@@ -495,11 +491,7 @@ mod tests {
         let cfg = to_engine_config(&p).unwrap();
         assert_eq!(
             cfg.keepalive,
-            Some(KeepaliveSettings {
-                idle: Duration::from_secs(120),
-                interval: Duration::from_secs(20),
-                retries: 3,
-            })
+            Some(KeepaliveSettings::new(Duration::from_secs(120), Duration::from_secs(20), 3))
         );
         p.tunnel.tcp_keepalive = Duration::ZERO;
         let cfg = to_engine_config(&p).unwrap();

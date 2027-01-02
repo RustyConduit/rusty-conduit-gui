@@ -80,7 +80,7 @@ export function hostErrors(host: HostProfile, prefix = ""): FieldErrors {
   return errors;
 }
 
-export const LOG_LEVELS = ["QUIET", "FATAL", "ERROR", "INFO", "DEBUG", "VERBOSE"] as const;
+export const LOG_LEVELS = ["QUIET", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "VERBOSE"] as const;
 export const LOG_FORMATS = ["text", "json"] as const;
 export const MIN_CERT_TTL_SECS = 10;
 const MAX_U32 = 4_294_967_295;

@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::model::{AppConfig, SessionProfile};
 use crate::storage::{load_app_config, save_app_config, StorageError};
 use crate::v2_model::{
-    GlobalFilterConfig, ListenerConfig, NetworkConfig, Proxy, ProxyId, RouteOneOrMany,
+    GlobalFilterConfig, ListenerConfig, NetworkConfig, Proxy, ProxyId,
     RoutingTablesConfig, SourceMode, Tunnel, TunnelId, TunnelStartMode, UpstreamKind,
     UpstreamProfile,
 };
@@ -105,10 +105,7 @@ fn migrate_session(session: &SessionProfile) -> (Tunnel, Option<Proxy>) {
             bypass: Vec::new(),
             color: None,
         }],
-        routing: RoutingTablesConfig {
-            default: RouteOneOrMany::One(MIGRATED_TUNNEL_PROFILE.into()),
-            ..RoutingTablesConfig::default()
-        },
+        routing: RoutingTablesConfig::all_to(MIGRATED_TUNNEL_PROFILE),
         filter,
         block_lists: Vec::new(),
         block_private_networks: false,
@@ -274,7 +271,7 @@ mod tests {
         assert_eq!(proxy.profiles.len(), 1);
         assert_eq!(proxy.profiles[0].name, "tunnel");
         assert_eq!(proxy.profiles[0].kind, UpstreamKind::Tunnel { tunnel_id: tunnel.id });
-        assert_eq!(proxy.routing.default, RouteOneOrMany::One("tunnel".into()));
+        assert_eq!(proxy.routing.default.as_slice(), ["tunnel".to_string()]);
         assert!(proxy.routing.rules.is_empty());
         assert_eq!(proxy.filter, GlobalFilterConfig::Block(vec!["ads.example".into()]));
         assert_eq!(proxy.mitm, session.mitm);

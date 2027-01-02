@@ -922,10 +922,7 @@ mod tests {
             reverse_socks_port: 1080,
             ..conduit_core::ReverseConfig::default()
         };
-        let forward = |remote: &str| ReverseForward {
-            remote: remote.parse().unwrap(),
-            local: "127.0.0.1:50000".parse().unwrap(),
-        };
+        let forward = |remote: &str| ReverseForward::new(remote.parse().unwrap(), "127.0.0.1:50000".parse().unwrap());
         let forwards = [forward("127.0.0.1:8080"), forward("127.0.0.1:1080")];
         let bound = [("127.0.0.1".to_string(), 8080), ("127.0.0.1".to_string(), 1080)];
         let info = remote_listener_info(&cfg, &forwards, &bound);

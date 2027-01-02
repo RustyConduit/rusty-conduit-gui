@@ -74,6 +74,8 @@ pub enum ImportError {
     Cycle { cycle: Vec<String> },
     #[error("the SwitchProfiles are too complex to import: {0}")]
     TooComplex(String),
+    #[error("{0}")]
+    Other(String),
 }
 
 impl From<engine::ImportError> for ImportError {
@@ -87,6 +89,7 @@ impl From<engine::ImportError> for ImportError {
             E::AmbiguousSwitch { available } => Self::AmbiguousSwitch { available },
             E::Cycle { cycle } => Self::Cycle { cycle },
             E::TooComplex(m) => Self::TooComplex(m),
+            other => Self::Other(other.to_string()),
         }
     }
 }
@@ -120,7 +123,7 @@ pub struct AirSwitchImport {
 /// profile is used when it is a SwitchProfile, or the only SwitchProfile when there is exactly
 /// one. The Proxy is named after the imported SwitchProfile.
 pub fn import_airswitch_bak(json: &str, name: Option<&str>) -> Result<AirSwitchImport, ImportError> {
-    let options = engine::airswitch::parse_options(json)?;
+    let options = engine::parse_options(json)?;
     if !options.keys().any(|k| k.starts_with('+')) {
         return Err(ImportError::NoProfiles);
     }
@@ -170,15 +173,13 @@ pub fn import_airswitch_bak(json: &str, name: Option<&str>) -> Result<AirSwitchI
             .unwrap_or(DEFAULT_PROXY_NAME)
             .to_string(),
     };
-    let routing = RoutingTablesConfig {
-        default: match imported.default.as_slice() {
-            [] => RouteOneOrMany::One(DIRECT.to_string()),
-            [one] => RouteOneOrMany::One(one.clone()),
-            many => RouteOneOrMany::Many(many.to_vec()),
-        },
-        rules: imported.rules.into_iter().filter(|r| r.skipped.is_none()).map(|r| r.rule).collect(),
-        ..RoutingTablesConfig::default()
+    let mut routing = RoutingTablesConfig::default();
+    routing.default = match imported.default.as_slice() {
+        [] => RouteOneOrMany::One(DIRECT.to_string()),
+        [one] => RouteOneOrMany::One(one.clone()),
+        many => RouteOneOrMany::Many(many.to_vec()),
     };
+    routing.rules = imported.rules.into_iter().filter(|r| r.skipped.is_none()).map(|r| r.rule).collect();
     let proxy = Proxy { name, profiles, routing, ..Proxy::default() };
     Ok(AirSwitchImport {
         profile_count: proxy.profiles.len(),
@@ -209,8 +210,8 @@ fn upstream_of(p: ImportedProfile, secrets: &mut Vec<ExtractedSecret>) -> Result
         }
         other => return Err(format!("profile `{}` ({other:?}) skipped: not an upstream proxy", p.key)),
     };
-    if let Some(password) = c.password.filter(|pw| !pw.is_empty()) {
-        secrets.push(ExtractedSecret { profile_name: p.key.clone(), password: Zeroizing::new(password) });
+    if let Some(password) = c.password.filter(|pw| !pw.expose().is_empty()) {
+        secrets.push(ExtractedSecret { profile_name: p.key.clone(), password: Zeroizing::new(password.expose().to_string()) });
     }
     Ok(UpstreamProfile {
         name: p.key,
@@ -314,7 +315,7 @@ mod tests {
         assert!(rules[3].url_regex.is_some());
         assert!(rules[4].keyword.is_some());
         assert_eq!(rules[5].cidr.as_ref().unwrap().as_slice(), ["192.168.0.0/16".to_string()]);
-        assert_eq!(rules[6].host_levels, Some(RouteHostLevels { min: Some(0), max: Some(0) }));
+        assert_eq!(rules[6].host_levels, Some(RouteHostLevels::new(Some(0), Some(0))));
         assert!(rules[7].bypass.is_some());
         assert_eq!(rules[8].time.as_ref().unwrap().as_slice(), ["09:00-17:59".to_string()]);
         assert_eq!(rules[9].weekday.as_ref().unwrap().as_slice().len(), 5);

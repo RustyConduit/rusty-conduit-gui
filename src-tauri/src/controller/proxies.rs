@@ -73,13 +73,14 @@ pub struct AccessRecordView {
     pub duration_ms: u64,
 }
 
-impl From<&(u64, AccessRecord)> for AccessRecordView {
-    fn from(entry: &(u64, AccessRecord)) -> Self {
+impl AccessRecordView {
+    /// The view of one buffered record, or `None` for a kind this version cannot show.
+    fn of(entry: &(u64, AccessRecord)) -> Option<Self> {
         let (seq, record) = entry;
         let ms = |ts: time::OffsetDateTime| {
             i64::try_from(ts.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
         };
-        match record {
+        Some(match record {
             AccessRecord::Http(r) => Self {
                 seq: *seq,
                 kind: record.kind(),
@@ -116,7 +117,8 @@ impl From<&(u64, AccessRecord)> for AccessRecordView {
                 bytes_out: r.bytes_out,
                 duration_ms: r.duration_ms,
             },
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -325,7 +327,7 @@ impl AppController {
             .access_records(id)?
             .query_since(since_seq, limit)
             .iter()
-            .map(AccessRecordView::from)
+            .filter_map(AccessRecordView::of)
             .collect())
     }
 
@@ -523,20 +525,16 @@ mod tests {
                 ..ListenerConfig::default()
             },
             profiles: vec![http_profile("corp", 9, None)],
-            routing: RoutingTablesConfig {
-                default: RouteOneOrMany::One(PROFILE_DIRECT.into()),
-                ..RoutingTablesConfig::default()
-            },
+            routing: RoutingTablesConfig::all_to(PROFILE_DIRECT),
             ..Proxy::default()
         }
     }
 
     fn corp_rule(host: &str) -> RoutingRule {
-        RoutingRule {
-            name: Some("corp-rule".into()),
-            host: Some(RouteOneOrMany::One(host.into())),
-            ..rule_to_target(RouteOneOrMany::One("corp".into()))
-        }
+        let mut rule = rule_to_target(RouteOneOrMany::One("corp".into()));
+        rule.name = Some("corp-rule".into());
+        rule.host = Some(RouteOneOrMany::One(host.into()));
+        rule
     }
 
     #[tokio::test]
@@ -988,11 +986,10 @@ mod tests {
             .unwrap();
 
         let mut draft = proxy("draft");
-        draft.routing.rules.push(RoutingRule {
-            name: Some("via-fwd".into()),
-            host: Some(RouteOneOrMany::One("app.internal".into())),
-            ..rule_to_target(RouteOneOrMany::One(format!("@forward:{}:{fwd_id}", t.id)))
-        });
+        let mut rule = rule_to_target(RouteOneOrMany::One(format!("@forward:{}:{fwd_id}", t.id)));
+        rule.name = Some("via-fwd".into());
+        rule.host = Some(RouteOneOrMany::One("app.internal".into()));
+        draft.routing.rules.push(rule);
         draft.routing.default = RouteOneOrMany::One(format!("@tunnel:{}", t.id));
 
         let hit = c.test_route_live(&draft, "app.internal:443", RouteInbound::Http).unwrap();
