@@ -20,7 +20,7 @@ pub use crypto::{
     NONCE_BYTES, VAULT_MAGIC, VAULT_VERSION,
 };
 pub use keys::{
-    algorithm_name, export_backup, generate_key, import_backup, import_key, BackupKey,
+    algorithm_name, check_key_strength, export_backup, generate_key, import_backup, import_key, BackupKey,
     KeyGenAlgorithm, KeyInfo,
 };
 pub use keyring::{KeyringBackend, MemoryKeyringBackend, OsKeyringBackend};

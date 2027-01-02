@@ -2,7 +2,7 @@
 //!
 //! `tests/fixtures/rsa/` holds one throwaway key in each format, written by those tools.
 
-use conduit_vault::{import_key, KeyInfo, VaultError};
+use conduit_vault::{check_key_strength, generate_key, import_key, KeyGenAlgorithm, KeyInfo, VaultError};
 
 const PASSPHRASE: &[u8] = b"test-pass";
 const PLAIN: [&str; 4] = ["openssh", "pkcs1.pem", "pkcs8.pem", "key.ppk"];
@@ -36,6 +36,20 @@ fn reason(result: Result<(russh::keys::PrivateKey, KeyInfo), VaultError>) -> Str
     match result {
         Err(VaultError::Key { reason }) => reason,
         other => panic!("expected a key error, got {:?}", other.map(|(_, info)| info)),
+    }
+}
+
+#[test]
+fn short_rsa_keys_are_read_but_refused_as_new_keys() {
+    // Reading still works, for keys already in the vault and in backups.
+    let (weak, _) = import_key(&fixture("openssh-1024"), None).unwrap();
+    let error = check_key_strength(&weak).unwrap_err().to_string();
+    assert!(error.contains("1024 bits") && error.contains("2048"), "{error}");
+
+    let (strong, _) = import_key(&fixture("openssh"), None).unwrap();
+    check_key_strength(&strong).unwrap();
+    for algorithm in [KeyGenAlgorithm::Ed25519, KeyGenAlgorithm::EcdsaP256] {
+        check_key_strength(&generate_key(algorithm).unwrap().0).unwrap();
     }
 }
 
