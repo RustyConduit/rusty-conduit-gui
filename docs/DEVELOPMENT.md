@@ -34,7 +34,7 @@ Building, running, and verifying **RustyConduit** from source.
     librsvg2-dev patchelf libdbus-1-dev libgtk-3-dev
   ```
 
-`Cargo.toml` pulls `rusty-conduit-engine` by tag (`tag = "v0.11.0"`), so no sibling checkout is required. Cargo fetches it on the first build. If Cargo's built-in Git client fails (for example behind a corporate proxy), set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+`Cargo.toml` pulls `rusty-conduit-engine` by tag (`tag = "v1.0.0-rc.1"`), so no sibling checkout is required. Cargo fetches it on the first build. If Cargo's built-in Git client fails (for example behind a corporate proxy), set `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
 ---
 
